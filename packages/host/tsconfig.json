@@ -1,0 +1,11 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "paths": {
+      "#gateway": ["../gateway/dist/index.d.ts"],
+      "#embedded-client": ["../gateway/dist/client.d.ts"],
+      "#embedded-identity": ["../gateway/dist/identity.d.ts"]
+    }
+  },
+  "include": ["src/**/*.ts", "test/**/*.ts"]
+}

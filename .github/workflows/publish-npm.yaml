@@ -1,0 +1,112 @@
+name: Publish npm package
+on:
+  push:
+    tags:
+      - "@ipab/host-client@*"
+      - "@ipab/host@*"
+  workflow_dispatch:
+    inputs:
+      package:
+        description: One package to validate (dry-run only)
+        required: true
+        type: choice
+        options:
+          - "@ipab/host-client"
+          - "@ipab/host"
+      version:
+        description: Exact version matching package.json
+        required: true
+        type: string
+      sha:
+        description: Exact release branch commit SHA matching this dispatch
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: npm-publication
+  cancel-in-progress: false
+jobs:
+  publish:
+    name: Verify and publish one package
+    if: github.repository == 'silvermoon-work/ipab-host'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: npm
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Fetch release/* branches for ancestry verification
+        run: >-
+          git fetch --no-tags origin
+          "+refs/heads/release/*:refs/remotes/origin/release/*"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24.11.1"
+          package-manager-cache: false
+      - uses: pnpm/action-setup@v6
+      - run: pnpm install --frozen-lockfile
+      - name: Select one declared package
+        id: target
+        env:
+          PACKAGE_INPUT: ${{ inputs.package }}
+          TARGET_VERSION: ${{ inputs.version }}
+          TARGET_SHA: ${{ inputs.sha || github.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$TARGET_SHA"
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            case "$GITHUB_REF" in
+              refs/heads/release/*) ;;
+              *)
+                echo "::error::Releases publish exclusively from release/* branches (never directly from main)."
+                exit 1
+                ;;
+            esac
+            test "$TARGET_SHA" = "$GITHUB_SHA"
+          fi
+          target="$(node scripts/lib/publish-gate.mjs target --json)"
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            test "$(printf '%s' "$target" | jq -r .version)" = "$TARGET_VERSION"
+          fi
+          printf '%s' "$target" | jq -r 'to_entries[] | "\(.key)=\(.value)"' >> "$GITHUB_OUTPUT"
+      - name: Build and lint selected package
+        env:
+          TARGET_PACKAGE: ${{ steps.target.outputs.name }}
+        run: pnpm build && pnpm --filter "$TARGET_PACKAGE" lint-package
+      - name: Publish through the installed lifecycle gate
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PACKAGE_INPUT: ${{ steps.target.outputs.name }}
+          PACKAGE_DIR: ${{ steps.target.outputs.directory }}
+          TARGET_SHA: ${{ inputs.sha || github.sha }}
+          TARGET_VERSION: ${{ inputs.version || steps.target.outputs.version }}
+          PNPM_CONFIG_REGISTRY: https://registry.npmjs.org/
+          PNPM_CONFIG_ACCESS: public
+          PNPM_CONFIG_TAG: ${{ steps.target.outputs.channel }}
+          PNPM_CONFIG_PROVENANCE: "true"
+          PNPM_CONFIG_DRY_RUN:
+            ${{ github.event_name == 'workflow_dispatch' && 'true' || 'false' }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            pnpm --dir "$PACKAGE_DIR" publish \
+              --no-git-checks \
+              --registry "$PNPM_CONFIG_REGISTRY" \
+              --access "$PNPM_CONFIG_ACCESS" \
+              --tag "$PNPM_CONFIG_TAG" \
+              --provenance \
+              --dry-run
+          else
+            pnpm --dir "$PACKAGE_DIR" publish \
+              --no-git-checks \
+              --registry "$PNPM_CONFIG_REGISTRY" \
+              --access "$PNPM_CONFIG_ACCESS" \
+              --tag "$PNPM_CONFIG_TAG" \
+              --provenance
+          fi

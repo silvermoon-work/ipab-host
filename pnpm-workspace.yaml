@@ -1,0 +1,42 @@
+packages:
+  - packages/host-client
+  - packages/gateway
+  - packages/host
+
+engineStrict: true
+strictPeerDependencies: true
+allowBuilds:
+  "koffi@3.6.0": false
+
+catalog:
+  "@ipab/bundle": 0.3.0-rc.1
+  "@ipab/kernel": 0.4.0-rc.2
+  "@ipab/kernel-client": 0.4.0-rc.2
+  "@ipld/car": 5.4.6
+  "@ipld/dag-pb": 4.2.0
+  koffi: 3.6.0
+  multiformats: 14.0.5
+  "@eslint/js": 10.0.1
+  "@types/node": 26.6.6
+  "@vitest/coverage-v8": 5.1.0
+  eslint: 10.15.0
+  globals: 17.14.0
+  prettier: 3.10.1
+  publint: 0.3.25
+  typescript: 6.0.3
+  typescript-eslint: 8.72.2
+  vitest: 5.1.0
+  yaml: 2.9.1
+
+minimumReleaseAgeExclude:
+  - "@eslint/config-array@0.23.6"
+  - eslint@10.15.0
+  - "@ipab/bundle@0.3.0-rc.1"
+  - "@ipab/kernel@0.4.0-rc.2"
+  - "@ipab/kernel-client@0.4.0-rc.2"
+  - "@ipab/kernel-darwin-arm64@0.4.0-rc.2"
+  - "@ipab/kernel-darwin-x64@0.4.0-rc.2"
+  - "@ipab/kernel-linux-arm64-gnu@0.4.0-rc.2"
+  - "@ipab/kernel-linux-x64-gnu@0.4.0-rc.2"
+  - "@ipab/kernel-win32-arm64-msvc@0.4.0-rc.2"
+  - "@ipab/kernel-win32-x64-msvc@0.4.0-rc.2"
