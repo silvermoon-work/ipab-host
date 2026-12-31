@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import type { TLSSocket } from "node:tls";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   HostApiError,
   HostError,
@@ -69,7 +69,7 @@ import {
   validateRemoteAlias,
 } from "../src/remotes.js";
 import { createGatewayController, startGatewayServer } from "../src/server.js";
-import { spawnFile } from "../src/spawn-helper.js";
+import * as spawn from "../src/spawn-helper.js";
 import {
   authenticatePeerSocket,
   createGatewayClientAgent,
@@ -213,14 +213,18 @@ describe("Gateway unit coverage: errors, spawnFile, tls, remotes, directory, ide
   });
 
   it("spawnFile handles success, non-zero exit, ENOENT, stdout/stderr overflow, and timeout", async () => {
-    const ok = await spawnFile(process.execPath, ["-e", "console.log('hi')"], {
-      timeoutMs: 5_000,
-      maxOutputBytes: 4096,
-    });
+    const ok = await spawn.spawnFile(
+      process.execPath,
+      ["-e", "console.log('hi')"],
+      {
+        timeoutMs: 5_000,
+        maxOutputBytes: 4096,
+      },
+    );
     expect(ok.exitCode).toBe(0);
     expect(ok.stdout.trim()).toBe("hi");
 
-    const nonZero = await spawnFile(
+    const nonZero = await spawn.spawnFile(
       process.execPath,
       ["-e", "console.error('oops'); process.exit(3)"],
       { timeoutMs: 5_000, maxOutputBytes: 4096 },
@@ -229,14 +233,14 @@ describe("Gateway unit coverage: errors, spawnFile, tls, remotes, directory, ide
     expect(nonZero.stderr).toContain("oops");
 
     await expect(
-      spawnFile("nonexistent-binary-ipab-gw-test-12345", [], {
+      spawn.spawnFile("nonexistent-binary-ipab-gw-test-12345", [], {
         timeoutMs: 5_000,
         maxOutputBytes: 4096,
       }),
     ).rejects.toThrow();
 
     await expect(
-      spawnFile(
+      spawn.spawnFile(
         process.execPath,
         ["-e", "process.stdout.write('x'.repeat(200))"],
         {
@@ -247,7 +251,7 @@ describe("Gateway unit coverage: errors, spawnFile, tls, remotes, directory, ide
     ).rejects.toThrow(/stdout exceeded/);
 
     await expect(
-      spawnFile(
+      spawn.spawnFile(
         process.execPath,
         ["-e", "process.stderr.write('y'.repeat(200))"],
         {
@@ -258,7 +262,7 @@ describe("Gateway unit coverage: errors, spawnFile, tls, remotes, directory, ide
     ).rejects.toThrow(/stderr exceeded/);
 
     await expect(
-      spawnFile(process.execPath, ["-e", "setTimeout(() => {}, 5000)"], {
+      spawn.spawnFile(process.execPath, ["-e", "setTimeout(() => {}, 5000)"], {
         timeoutMs: 80,
         maxOutputBytes: 4096,
       }),
@@ -986,7 +990,7 @@ describe("Gateway unit coverage: errors, spawnFile, tls, remotes, directory, ide
 
     // Rotate missing identity
     const missingAliasDir = join(dir, "empty-alias");
-    await mkdir(missingAliasDir, { recursive: true });
+    await mkdir(missingAliasDir, { recursive: true, mode: 0o700 });
     await expect(
       rotateGatewayIdentity({
         alias: "empty-alias",
@@ -999,7 +1003,10 @@ describe("Gateway unit coverage: errors, spawnFile, tls, remotes, directory, ide
     ).rejects.toMatchObject({ code: "REMOTE_IDENTITY_NOT_FOUND" });
 
     // Malformed instance.json (array & bad schema)
-    await writeFile(join(missingAliasDir, "instance.json"), "[]", "utf8");
+    await writeFile(join(missingAliasDir, "instance.json"), "[]", {
+      encoding: "utf8",
+      mode: 0o600,
+    });
     await expect(
       loadGatewayIdentity({ alias: "empty-alias", credentialsDir: dir }),
     ).rejects.toMatchObject({ code: "REMOTE_IDENTITY_INVALID" });
@@ -2053,9 +2060,23 @@ describe("Gateway unit coverage: errors, spawnFile, tls, remotes, directory, ide
     await expect(
       checkOpenSsl3({ opensslBin: "nonexistent-bin", env: {} }),
     ).rejects.toMatchObject({ code: "OPENSSL_3_REQUIRED" });
-    await expect(checkOpenSsl3({ env: process.env })).rejects.toMatchObject({
-      code: "OPENSSL_3_REQUIRED",
+    const versionProbe = vi.spyOn(spawn, "spawnFile").mockResolvedValueOnce({
+      exitCode: 0,
+      stdout: "OpenSSL 4.0.0",
+      stderr: "",
     });
+    try {
+      await expect(checkOpenSsl3({ env: process.env })).rejects.toMatchObject({
+        code: "OPENSSL_3_REQUIRED",
+      });
+      expect(versionProbe).toHaveBeenCalledWith(
+        "openssl",
+        ["version"],
+        expect.any(Object),
+      );
+    } finally {
+      versionProbe.mockRestore();
+    }
 
     // connections.ts: connection / secureConnection limits, close cleanup, unauthorized peer, getters, stopped no-ops
     const finalMemberKeys = new Map(
@@ -2596,7 +2617,7 @@ describe("Gateway unit coverage: errors, spawnFile, tls, remotes, directory, ide
 
     // identity.ts updateRemoteRosterWatermark & writeLocalVerifiedProjection error/monotonic branches
     const emptyAliasDir = join(dir, "empty-alias");
-    await mkdir(emptyAliasDir, { recursive: true });
+    await mkdir(emptyAliasDir, { recursive: true, mode: 0o700 });
     await expect(
       writeLocalVerifiedProjection({
         alias: "empty-alias",
@@ -2904,7 +2925,7 @@ describe("Gateway unit coverage: errors, spawnFile, tls, remotes, directory, ide
 
     // identity.ts loadGatewayIdentity, initGatewayIdentity, rotateGatewayIdentity, checkOpenSsl3 branches
     const emptyIdDir = join(dir, "empty-id");
-    await mkdir(emptyIdDir, { recursive: true });
+    await mkdir(emptyIdDir, { recursive: true, mode: 0o700 });
     await expect(
       loadGatewayIdentity({
         alias: "missing-alias",
