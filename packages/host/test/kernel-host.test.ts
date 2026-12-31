@@ -32,6 +32,7 @@ import {
   resolveKernelStateDir,
   stopKernelProcess,
 } from "../src/kernel-host.js";
+import { ensureSecureDirectory } from "../src/l1-endpoint.js";
 
 function sampleKernelInfo(deviceId = "dev-1"): KernelInfo {
   return {
@@ -829,6 +830,11 @@ describe(
           null;
 
         try {
+          // Elevated Windows runners need the same owner/DACL setup as L1Host.
+          for (const dir of [stateDirA, stateDirB]) {
+            await ensureSecureDirectory(dir);
+            await ensureSecureDirectory(path.join(dir, "runtime"));
+          }
           [handleA, handleB] = await Promise.all([
             ensureKernel({ stateDir: stateDirA, mode: "managed" }),
             ensureKernel({ stateDir: stateDirB, mode: "managed" }),
