@@ -1,0 +1,47 @@
+{
+  "name": "@silvermoon-work/ipab-host",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/silvermoon-work/ipab-host.git"
+  },
+  "homepage": "https://github.com/silvermoon-work/ipab-host#readme",
+  "bugs": {
+    "url": "https://github.com/silvermoon-work/ipab-host/issues"
+  },
+  "engines": {
+    "node": ">=22.20.0"
+  },
+  "packageManager": "pnpm@12.29.0",
+  "scripts": {
+    "build": "pnpm --filter @ipab/host-client build && pnpm --filter @ipab/gateway build && pnpm --filter @ipab/host build",
+    "check": "pnpm format-check && pnpm build && pnpm lint && pnpm typecheck && pnpm lint-package && pnpm test-ci",
+    "format": "prettier --write .",
+    "format-check": "prettier --check .",
+    "lint": "eslint . --max-warnings=0",
+    "lint-package": "pnpm -r lint-package",
+    "typecheck": "tsc --project tsconfig.json && pnpm -r typecheck",
+    "test": "pnpm test-ci && pnpm test-native && pnpm test-gc-fast",
+    "test-ci": "pnpm -r --workspace-concurrency=1 test-ci && pnpm test-scripts",
+    "test-scripts": "node --test scripts/test/*.test.mjs",
+    "test-native": "pnpm --filter @ipab/host exec vitest run --root . --config ../../vitest.config.ts --reporter=verbose --silent=false kernel-host.test.ts gateway-real-l0.test.ts h6-gc-native.test.ts h5-migration.test.ts",
+    "test-gc-fast": "pnpm --filter @ipab/host exec vitest run --root . --config ../../vitest.config.ts --reporter=verbose --silent=false h6-gc-fast.test.ts",
+    "test-gc-long": "pnpm --filter @ipab/host exec vitest run --root . --config ../../vitest.config.ts h6-gc-e2e.test.ts",
+    "test-package-smoke": "node scripts/package-smoke.mjs"
+  },
+  "devDependencies": {
+    "@eslint/js": "catalog:",
+    "@types/node": "catalog:",
+    "eslint": "catalog:",
+    "globals": "catalog:",
+    "prettier": "catalog:",
+    "publint": "catalog:",
+    "typescript": "catalog:",
+    "typescript-eslint": "catalog:",
+    "vitest": "catalog:",
+    "yaml": "catalog:"
+  }
+}
