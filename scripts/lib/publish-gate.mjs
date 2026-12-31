@@ -1175,10 +1175,20 @@ export function unchangedWorkflowRun(before, after, workflow) {
   );
 }
 
-async function latestWorkflowRun(api, workflow, sha, repo, token, deps) {
+async function latestWorkflowRun(
+  api,
+  workflow,
+  sha,
+  repo,
+  token,
+  deps,
+  filename,
+  releaseBranches,
+) {
+  const eventFilter = filename === "ci.yaml" ? "&event=push" : "";
   const history = asObject(
     await requestJson(
-      `${api}/workflows/${workflow.id}/runs?head_sha=${sha}&per_page=100`,
+      `${api}/workflows/${workflow.id}/runs?head_sha=${sha}&per_page=100${eventFilter}`,
       token,
       false,
       deps,
@@ -1193,10 +1203,26 @@ async function latestWorkflowRun(api, workflow, sha, repo, token, deps) {
     `Exact-SHA workflow history is missing, duplicate or incomplete: ${workflow.path}`,
   );
   for (const run of runs) verifyWorkflowRun(run, workflow, sha, repo);
-  return runs.reduce((a, b) => (Number(a.id) > Number(b.id) ? a : b));
+  const eligible = runs.filter(
+    (run) =>
+      releaseBranches.includes(`refs/remotes/origin/${run.head_branch}`) &&
+      (filename !== "ci.yaml" || run.event === "push"),
+  );
+  requireValue(
+    eligible.length > 0,
+    `Required ${filename} ${filename === "ci.yaml" ? "push event " : ""}must run on a verified release/* branch.`,
+  );
+  return eligible.reduce((a, b) => (Number(a.id) > Number(b.id) ? a : b));
 }
 
-async function verifyWorkflows(filenames, sha, repo, token, deps) {
+async function verifyWorkflows(
+  filenames,
+  sha,
+  repo,
+  token,
+  deps,
+  releaseBranches,
+) {
   const api = `https://api.github.com/repos/${repo}/actions`;
   const snapshots = [];
   for (const filename of filenames) {
@@ -1213,6 +1239,8 @@ async function verifyWorkflows(filenames, sha, repo, token, deps) {
       repo,
       token,
       deps,
+      filename,
+      releaseBranches,
     );
     successfulWorkflowRun(latest, workflow);
     verifyWorkflowBranchAndEvent(latest, filename, workflow);
@@ -1223,6 +1251,10 @@ async function verifyWorkflows(filenames, sha, repo, token, deps) {
     unchangedWorkflowRun(latest, before, workflow);
     successfulWorkflowRun(before, workflow);
     verifyWorkflowBranchAndEvent(before, filename, workflow);
+    requireValue(
+      before.head_branch === latest.head_branch,
+      "Workflow branch changed during verification.",
+    );
     snapshots.push({ filename, workflow, before });
   }
   return async () => {
@@ -1249,6 +1281,10 @@ async function verifyWorkflows(filenames, sha, repo, token, deps) {
       unchangedWorkflowRun(before, after, workflow);
       successfulWorkflowRun(after, workflow);
       verifyWorkflowBranchAndEvent(after, filename, workflow);
+      requireValue(
+        after.head_branch === before.head_branch,
+        "Workflow branch changed during verification.",
+      );
       const latest = await latestWorkflowRun(
         api,
         workflow,
@@ -1256,6 +1292,8 @@ async function verifyWorkflows(filenames, sha, repo, token, deps) {
         repo,
         token,
         deps,
+        filename,
+        releaseBranches,
       );
       unchangedWorkflowRun(before, latest, workflow);
       successfulWorkflowRun(latest, workflow);
@@ -1539,7 +1577,14 @@ export async function checkPublishContext(
   const confirmWorkflows =
     filenames === undefined
       ? undefined
-      : await verifyWorkflows(filenames, sha, repo, env.GITHUB_TOKEN, deps);
+      : await verifyWorkflows(
+          filenames,
+          sha,
+          repo,
+          env.GITHUB_TOKEN,
+          deps,
+          releaseBranches,
+        );
   if (filenames === undefined) {
     await verifyLegacyCi(root, sha, repo, env.GITHUB_TOKEN, deps);
   }

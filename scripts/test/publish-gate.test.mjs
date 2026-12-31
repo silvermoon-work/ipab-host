@@ -241,8 +241,16 @@ function createGitHubAndRegistryFetch({
         path: ".github/workflows/release-validation.yaml",
       });
     }
-    if (url === `${api}/workflows/10/runs?head_sha=${sha}&per_page=100`) {
-      return createResponse({ total_count: 1, workflow_runs: [ciRunBase] });
+    if (
+      url === `${api}/workflows/10/runs?head_sha=${sha}&per_page=100&event=push`
+    ) {
+      return createResponse({
+        total_count: 2,
+        workflow_runs: [
+          ciRunBase,
+          { ...ciRunBase, id: ciRunBase.id + 100, head_branch: "main" },
+        ],
+      });
     }
     if (url === `${api}/runs/${ciRunBase.id}`) {
       return createResponse(ciRunBase);

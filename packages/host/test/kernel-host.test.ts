@@ -183,7 +183,7 @@ describe("kernel-host lifecycle & error boundaries", { tags: ["mock"] }, () => {
         Promise.resolve({
           ...sampleKernelInfo(),
           abiVersion: "2.0.0" as const,
-          implementation: { name: "ipab-kernel", version: "0.4.0-rc.2" },
+          implementation: { name: "ipab-kernel", version: "0.4.0-rc.1" },
         }),
       ),
     });

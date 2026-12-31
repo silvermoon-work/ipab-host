@@ -13,7 +13,7 @@ const result = spawnSync(
     "--config",
     "../../vitest.config.ts",
     "--tags-filter",
-    "(unit or mock) and !release-e2e",
+    "!release-e2e",
   ],
   { stdio: "inherit", shell: false },
 );
