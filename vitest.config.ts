@@ -9,13 +9,6 @@ function configuredMaxWorkers(): number {
 }
 
 export default defineConfig({
-  resolve: {
-    alias: {
-      "#gateway": fileURLToPath(
-        new URL("./packages/gateway/src/index.ts", import.meta.url),
-      ),
-    },
-  },
   test: {
     maxWorkers: configuredMaxWorkers(),
     testTimeout: process.platform === "win32" ? 30_000 : 5_000,

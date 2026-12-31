@@ -191,7 +191,7 @@ it(
       await expect(
         roots.create("shared", baseline, 30_000, local),
       ).rejects.toMatchObject({
-        code: "BAD_GATEWAY",
+        code: "UPSTREAM_PROTOCOL_ERROR",
         statusCode: 502,
       });
       expect(deletes.mock.calls.map(([request]) => request)).toEqual([
@@ -239,13 +239,8 @@ it(
     const { roots, content, creates, inspects } = fixture();
     const other = new TemporaryRoots(content);
     const remote: HostCallContext = {
+      // @ts-expect-error Exercise invalid contexts from untyped callers.
       source: "remote",
-      principal: {
-        deviceId: "remote",
-        root: "root",
-        generation: 1n,
-        epoch: 1n,
-      },
       signal: local.signal,
     };
     await expect(
@@ -282,13 +277,13 @@ it(
     creates.mockResolvedValueOnce(persistent);
     await expect(
       roots.create("shared", null, 1000, local),
-    ).rejects.toMatchObject({ code: "BAD_GATEWAY" });
+    ).rejects.toMatchObject({ code: "UPSTREAM_PROTOCOL_ERROR" });
     const existing = snapshot();
     creates.mockResolvedValueOnce(existing).mockResolvedValueOnce(existing);
     await roots.create("shared", null, 1000, local);
     await expect(
       roots.create("shared", null, 1000, local),
-    ).rejects.toMatchObject({ code: "BAD_GATEWAY" });
+    ).rejects.toMatchObject({ code: "UPSTREAM_PROTOCOL_ERROR" });
     expect(deletes).not.toHaveBeenCalled();
     await Promise.all(
       Array.from({ length: 30 }, () =>

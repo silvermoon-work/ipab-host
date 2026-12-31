@@ -1195,7 +1195,7 @@ describe("publish-gate end-to-end target selection and release/* gate checks", (
 
   test("rejects unregistered packages even when their manifests are public", async () => {
     await withTempDir(async (dir) => {
-      const repo = await createMockRepo(dir, { name: "@ipab/gateway" });
+      const repo = await createMockRepo(dir, { name: "@ipab/internal" });
       const env = {
         GITHUB_ACTIONS: "true",
         GITHUB_REPOSITORY: "silvermoon-work/ipab-host",
@@ -1205,7 +1205,7 @@ describe("publish-gate end-to-end target selection and release/* gate checks", (
         TARGET_SHA: repo.releaseSha,
         TARGET_VERSION: "0.1.1",
       };
-      for (const name of ["", "@ipab/gateway", "@ipab/unknown", "../host"]) {
+      for (const name of ["", "@ipab/internal", "@ipab/unknown", "../host"]) {
         assert.throws(
           () =>
             selectPublishTarget(

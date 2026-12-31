@@ -1,5 +1,4 @@
 import { Readable } from "node:stream";
-import { verifyRosterJws } from "#gateway";
 import {
   KernelApiError,
   KernelProtocolError,
@@ -14,6 +13,8 @@ import {
   parseContentListBody,
   parseContentProbeBody,
   parseTargetField,
+  parseTrustApplyBody,
+  parseTrustInstallBody,
   rejectContentSelectors,
   HostApiError,
   HostFailureError,
@@ -55,7 +56,8 @@ import {
   type L1ServiceManager,
 } from "./l1-service-manager.js";
 import { L1StoreError } from "./l1-store.js";
-import { WebHostError, type L1WebHost } from "./l1-web-host.js";
+import { installVerifiedRoster } from "./l1-roster-install.js";
+import type { VerifiedRoot } from "./trust-root.js";
 import { fail, leaseTime } from "./temporary-root-errors.js";
 
 const DOMAIN_ERROR_STATUS: Readonly<Record<string, number>> = {
@@ -78,9 +80,6 @@ const DOMAIN_ERROR_STATUS: Readonly<Record<string, number>> = {
   ACTIVITY_NOT_RUNNING: 409,
   SESSION_NOT_RUNNING: 409,
   BROWSER_ONLY_ATTACH: 400,
-  WEB_HOST_BIND_FAILED: 503,
-  WEB_HOST_STOPPED: 503,
-  WEB_HOST_NOT_STARTED: 503,
   NOT_FOUND: 404,
   CONFLICT: 409,
   VERSION_CONFLICT: 409,
@@ -143,7 +142,7 @@ export function mapDomainError(err: unknown): never {
         detail: null,
       });
     }
-    throw new HostApiError("BAD_GATEWAY", err.message, 502);
+    throw new HostApiError("UPSTREAM_PROTOCOL_ERROR", err.message, 502);
   }
   if (
     err instanceof HandoffNoteError ||
@@ -159,7 +158,7 @@ export function mapDomainError(err: unknown): never {
       err.details ? { ...err.details } : undefined,
     );
   }
-  if (err instanceof L1StoreError || err instanceof WebHostError) {
+  if (err instanceof L1StoreError) {
     throw new HostApiError(
       err.code,
       err.message,
@@ -181,14 +180,12 @@ export interface L1HostApiDeps {
   readonly isStopping: () => boolean;
   readonly getKernelClient: () => KernelClient;
   readonly getKernelSignal?: () => AbortSignal;
+  readonly getTrustRoot?: () => Promise<VerifiedRoot | null>;
   readonly getDeviceId: () => string;
   readonly serviceManager: L1ServiceManager;
   readonly activityManager: L1ActivityManager;
   readonly eventLog?: L1ActivityEventLog;
-  readonly webHost?: L1WebHost;
   readonly handoffNote: L1HandoffNoteService;
-  readonly onTrustMutationStart?: () => void;
-  readonly onTrustMutated?: () => void | Promise<void>;
   readonly openEventStream?: (
     endpoint: string,
     filter: EventFilter,
@@ -265,7 +262,10 @@ export function createL1HostApi(deps: L1HostApiDeps): HostApi {
       }
     });
 
-  const assertLocalOnly = (ctx: HostCallContext, operation: string): void => {
+  const assertLocalOnly = (
+    ctx: { readonly source: unknown },
+    operation: string,
+  ): void => {
     if (ctx.source !== "local") {
       throw new HostApiError(
         "LOCAL_ONLY_OPERATION",
@@ -327,30 +327,9 @@ export function createL1HostApi(deps: L1HostApiDeps): HostApi {
 
     activities: {
       open: (input, ctx) =>
-        guardKernelWork(ctx, async (signal) => {
-          const webHost = ctx.source === "local" ? deps.webHost : undefined;
-          if (webHost !== undefined) {
-            await webHost.ensureStarted();
-          }
-          signal.throwIfAborted();
-          const opened = await deps.activityManager.open({
-            ...input,
-            signal,
-          });
-          if (webHost !== undefined) {
-            const view = deps.activityManager.inspect(opened.activityId);
-            if (view.activeRun) {
-              return {
-                ...opened,
-                webUrl: webHost.issueUrl(
-                  opened.activityId,
-                  view.activeRun.runId,
-                ),
-              };
-            }
-          }
-          return opened;
-        }),
+        guardKernelWork(ctx, (signal) =>
+          deps.activityManager.open({ ...input, signal }),
+        ),
       list: () =>
         guardWork(() => ({ activities: deps.activityManager.list() })),
       inspect: (activityId) =>
@@ -359,7 +338,7 @@ export function createL1HostApi(deps: L1HostApiDeps): HostApi {
         guardWork(() => {
           throw new HostApiError(
             "BROWSER_ONLY_ATTACH",
-            "Activity attach is managed exclusively by the local browser Web Host. Open the activity's webUrl in a browser instead.",
+            "Activity attach is not available through local IPC.",
             400,
           );
         }),
@@ -367,7 +346,7 @@ export function createL1HostApi(deps: L1HostApiDeps): HostApi {
         guardWork(() => {
           throw new HostApiError(
             "BROWSER_ONLY_ATTACH",
-            "Activity heartbeat is managed exclusively by the local browser Web Host.",
+            "Activity heartbeat is not available through local IPC.",
             400,
           );
         }),
@@ -375,7 +354,7 @@ export function createL1HostApi(deps: L1HostApiDeps): HostApi {
         guardWork(() => {
           throw new HostApiError(
             "BROWSER_ONLY_ATTACH",
-            "Activity detach is managed exclusively by the local browser Web Host. Close the browser tab instead.",
+            "Activity detach is not available through local IPC.",
             400,
           );
         }),
@@ -470,157 +449,21 @@ export function createL1HostApi(deps: L1HostApiDeps): HostApi {
         ),
       install: (input, ctx) =>
         guardKernelWork(ctx, (signal) =>
-          enqueueTrustMutation(async () => {
+          enqueueTrustMutation(() => {
             assertLocalOnly(ctx, "trust.install");
-            signal.throwIfAborted();
-            deps.onTrustMutationStart?.();
-            try {
-              return await deps
-                .getKernelClient()
-                .trust.install(input, { signal });
-            } finally {
-              await deps.onTrustMutated?.();
-            }
+            const { roster } = parseTrustInstallBody(input);
+            return installVerifiedRoster(
+              roster,
+              deps.getTrustRoot ?? (() => Promise.resolve(null)),
+              deps.getKernelClient,
+              signal,
+            );
           }),
         ),
       apply: (input, ctx) =>
-        guardKernelWork(ctx, async (signal) => {
-          const hasRoster =
-            "roster" in input &&
-            (input as { roster?: unknown }).roster !== undefined;
-          const hasDecision =
-            "decision" in input &&
-            (input as { decision?: unknown }).decision !== undefined;
-          if (hasRoster && hasDecision) {
-            throw new HostApiError(
-              "INVALID_INPUT",
-              "trust.apply accepts either decision or roster, not both.",
-              400,
-            );
-          }
-          if (hasRoster) {
-            const rawRoster = (input as { roster?: unknown }).roster;
-            if (typeof rawRoster !== "string" || rawRoster.length === 0) {
-              throw new HostApiError(
-                "INVALID_INPUT",
-                "trust.apply roster must be a non-empty JWS string.",
-                400,
-              );
-            }
-            if (ctx.source !== "remote") {
-              throw new HostApiError(
-                "INVALID_INPUT",
-                "Roster updates via trust.apply are only supported from remote Gateway callers.",
-                400,
-              );
-            }
-            const peerDeviceId = ctx.principal.deviceId;
-            if (!peerDeviceId) {
-              throw new HostApiError(
-                "FORBIDDEN",
-                "Remote roster update requires an authenticated peer device identity.",
-                403,
-              );
-            }
-            return enqueueTrustMutation(async () => {
-              signal.throwIfAborted();
-              const kernelClient = deps.getKernelClient();
-              const authority = await kernelClient.trust.inspect({
-                signal,
-              });
-              if (!authority.root || !authority.roster) {
-                throw new HostApiError(
-                  "FORBIDDEN",
-                  "Remote roster update requires an already-initialized Authority.",
-                  403,
-                );
-              }
-              const currentGeneration = BigInt(authority.generation);
-              const currentEpoch = BigInt(authority.epoch);
-              let currentVerified: ReturnType<typeof verifyRosterJws>;
-              try {
-                currentVerified = verifyRosterJws(
-                  authority.roster,
-                  authority.root,
-                );
-              } catch (err) {
-                throw new HostApiError(
-                  "TRUST_UNAVAILABLE",
-                  `Current L0 Authority roster failed verification: ${err instanceof Error ? err.message : String(err)}`,
-                  503,
-                );
-              }
-              if (
-                BigInt(currentVerified.generation) !== currentGeneration ||
-                BigInt(currentVerified.epoch) !== currentEpoch
-              ) {
-                throw new HostApiError(
-                  "TRUST_UNAVAILABLE",
-                  "Current L0 Authority generation/epoch does not match its signed roster.",
-                  503,
-                );
-              }
-              if (!currentVerified.members.has(peerDeviceId)) {
-                throw new HostApiError(
-                  "MEMBER_REVOKED",
-                  `Caller device "${peerDeviceId}" is not in the current Authority roster.`,
-                  403,
-                );
-              }
-              let candidateVerified: ReturnType<typeof verifyRosterJws>;
-              try {
-                candidateVerified = verifyRosterJws(rawRoster, authority.root);
-              } catch (err) {
-                throw new HostApiError(
-                  "FORBIDDEN",
-                  `Candidate roster failed verification against pinned root: ${err instanceof Error ? err.message : String(err)}`,
-                  403,
-                );
-              }
-              const candidateGeneration = BigInt(candidateVerified.generation);
-              const candidateEpoch = BigInt(candidateVerified.epoch);
-              if (candidateGeneration <= currentGeneration) {
-                throw new HostApiError(
-                  "FORBIDDEN",
-                  `Candidate roster generation (${candidateGeneration.toString()}) must be strictly greater than current generation (${currentGeneration.toString()}).`,
-                  403,
-                );
-              }
-              if (candidateEpoch < currentEpoch) {
-                throw new HostApiError(
-                  "FORBIDDEN",
-                  `Candidate roster epoch (${candidateEpoch.toString()}) cannot be lower than current epoch (${currentEpoch.toString()}).`,
-                  403,
-                );
-              }
-              deps.onTrustMutationStart?.();
-              try {
-                await kernelClient.trust.install(
-                  { roster: rawRoster },
-                  { signal },
-                );
-              } finally {
-                await deps.onTrustMutated?.();
-              }
-              return { changed: true };
-            });
-          }
-          const rawDecision = input.decision;
-          if (typeof rawDecision !== "string" || !rawDecision) {
-            throw new HostApiError(
-              "INVALID_REQUEST",
-              'trust.apply requires a non-empty "decision" string.',
-              400,
-            );
-          }
-          deps.onTrustMutationStart?.();
-          try {
-            return await deps
-              .getKernelClient()
-              .trust.apply({ decision: rawDecision }, { signal });
-          } finally {
-            await deps.onTrustMutated?.();
-          }
+        guardKernelWork(ctx, (signal) => {
+          const decision = parseTrustApplyBody(input);
+          return deps.getKernelClient().trust.apply(decision, { signal });
         }),
     },
 

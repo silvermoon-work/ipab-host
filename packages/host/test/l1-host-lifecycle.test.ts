@@ -15,15 +15,12 @@ import {
   type Process,
 } from "@ipab/kernel-client";
 import { describe, expect, it, vi } from "vitest";
-import {
-  diagnoseGatewayConfig,
-  GatewayLifecycle,
-} from "../src/gateway-controller.js";
 import { formatKernelPidFilename } from "../src/kernel-host.js";
 import { L1ActivityManager } from "../src/l1-activity-manager.js";
 import {
   deriveL1Endpoint,
   ensureSecureDirectory,
+  getWorkbenchLockPath,
   type DeriveL1EndpointDeps,
 } from "../src/l1-endpoint.js";
 import { L1Host } from "../src/l1-host.js";
@@ -1153,256 +1150,26 @@ describe(
       }
     });
 
-    it("isolates optional GatewayController lifecycle, config diagnostics, timeouts, late completions, and repeated stop (PC-11)", async () => {
-      const stateDir = await mkdtemp(path.join(tmpdir(), "ipab-gw-iso-"));
-      const cfgPath = path.join(stateDir, "config.json");
+    it("rejects unknown configuration before spawning a kernel or binding IPC", async () => {
+      const stateDir = await mkdtemp(path.join(tmpdir(), "ipab-l1-config-"));
+      const spawnProcess = vi.fn(() => createFakeChildProcess());
+      const host = new L1Host({
+        stateDir,
+        verifyDirectory: false,
+        watchdogOptions: { deps: { spawnProcess } },
+      });
+      const config = path.join(stateDir, "config.json");
+      const original = '{"obsolete.enabled":"sensitive value"}';
       try {
-        // 1. Default absent config -> disabled
-        expect((await diagnoseGatewayConfig(stateDir)).status).toEqual({
-          enabled: false,
-          state: "disabled",
-          reason: null,
-          listening: false,
-        });
-
-        // 2. Truncated JSON -> CONFIG_JSON_INVALID
-        await writeFile(cfgPath, "{bad", "utf8");
-        expect((await diagnoseGatewayConfig(stateDir)).status).toEqual({
-          enabled: null,
-          state: "unavailable",
-          reason: "CONFIG_JSON_INVALID",
-          listening: false,
-        });
-
-        // 3. Enabled without port -> PORT_REQUIRED
-        await writeFile(
-          cfgPath,
-          JSON.stringify({ "gateway.enabled": true }),
-          "utf8",
-        );
-        expect((await diagnoseGatewayConfig(stateDir)).status).toEqual({
-          enabled: true,
-          state: "unavailable",
-          reason: "PORT_REQUIRED",
-          listening: false,
-        });
-
-        // 4. Enabled with port, without identityRef -> IDENTITY_REQUIRED
-        await writeFile(
-          cfgPath,
-          JSON.stringify({
-            "gateway.enabled": true,
-            "gateway.port": 43117,
-          }),
-          "utf8",
-        );
-        expect((await diagnoseGatewayConfig(stateDir)).status).toEqual({
-          enabled: true,
-          state: "unavailable",
-          reason: "IDENTITY_REQUIRED",
-          listening: false,
-        });
-
-        // 5. All valid without controller -> C5_NOT_IMPLEMENTED (zero network)
-        await writeFile(
-          cfgPath,
-          JSON.stringify({
-            "gateway.enabled": true,
-            "gateway.host": "127.0.0.1",
-            "gateway.port": 43117,
-            "gateway.identityRef": "ref:qa",
-          }),
-          "utf8",
-        );
-        const noCtrl = new GatewayLifecycle();
-        expect(noCtrl.getStatus().reason).toBe("INITIALIZING");
-        await noCtrl.startAsync(stateDir);
-        expect(noCtrl.getStatus()).toEqual({
-          enabled: true,
-          state: "unavailable",
-          reason: "C5_NOT_IMPLEMENTED",
-          listening: false,
-        });
-        expect(JSON.stringify(noCtrl.getStatus())).not.toContain("ref:qa");
-        await noCtrl.stop();
-        await noCtrl.stop(); // idempotent
-
-        // 6. Injected controller: sync throw -> GATEWAY_FAILED
-        const syncThrow = new GatewayLifecycle({
-          controller: {
-            start: () => {
-              throw new Error("EADDRINUSE ref:qa");
-            },
-            stop: vi.fn(),
-          },
-        });
-        await syncThrow.startAsync(stateDir);
-        expect(syncThrow.getStatus()).toEqual({
-          enabled: true,
-          state: "unavailable",
-          reason: "GATEWAY_FAILED",
-          listening: false,
-        });
-        await syncThrow.stop();
-
-        // 7. Injected controller: async reject -> GATEWAY_FAILED
-        const asyncReject = new GatewayLifecycle({
-          controller: {
-            start: () => Promise.reject(new Error("EADDRINUSE")),
-            stop: vi.fn(),
-          },
-        });
-        await asyncReject.startAsync(stateDir);
-        expect(asyncReject.getStatus()).toEqual({
-          enabled: true,
-          state: "unavailable",
-          reason: "GATEWAY_FAILED",
-          listening: false,
-        });
-        await asyncReject.stop();
-
-        // 8. Injected controller: timeout -> GATEWAY_TIMEOUT, and late completion still stops late resource
-        let resolveLate!: () => void;
-        const lateStop = vi.fn();
-        const timedOut = new GatewayLifecycle({
-          initTimeoutMs: 40,
-          stopTimeoutMs: 100,
-          controller: {
-            start: () =>
-              new Promise<void>((resolve) => {
-                resolveLate = resolve;
-              }),
-            stop: lateStop,
-          },
-        });
-        await timedOut.startAsync(stateDir);
-        expect(timedOut.getStatus()).toEqual({
-          enabled: true,
-          state: "unavailable",
-          reason: "GATEWAY_TIMEOUT",
-          listening: false,
-        });
-        // Late resolution after timeout + stop reclaims resource via stop()
-        await timedOut.stop();
-        resolveLate();
-        await new Promise((r) => setTimeout(r, 40));
-        expect(lateStop).toHaveBeenCalledTimes(1);
-
-        // 9. Injected controller: custom status(), throwing status(), and stop() while active
-        let throwStatus = false;
-        const activeStop = vi.fn().mockResolvedValue(undefined);
-        const activeCtrl = new GatewayLifecycle({
-          controller: {
-            start: () => Promise.resolve(),
-            status: () => {
-              if (throwStatus) throw new Error("status crash");
-              return {
-                enabled: true,
-                state: "unavailable",
-                reason: "CUSTOM_REASON",
-                listening: false,
-              };
-            },
-            stop: activeStop,
-          },
-        });
-        await activeCtrl.startAsync(stateDir);
-        expect(activeCtrl.getStatus()).toEqual({
-          enabled: true,
-          state: "unavailable",
-          reason: "CUSTOM_REASON",
-          listening: false,
-        });
-        throwStatus = true;
-        expect(activeCtrl.getStatus()).toEqual({
-          enabled: true,
-          state: "unavailable",
-          reason: "GATEWAY_FAILED",
-          listening: false,
-        });
-        await activeCtrl.stop();
-        expect(activeStop).toHaveBeenCalledTimes(1);
-
-        // 10. L1Host starts cleanly even when injected controller fails, serving local IPC without restarting kernel
-        const sseQueue = new EventBroadcaster<KernelSseEvent>();
-        const mockKernelClient = {
-          endpoint: "mock://kernel-gw",
-          root: {
-            inspect: vi.fn(() =>
-              Promise.resolve({
-                rootId: "main",
-                expiresAt: null,
-                headCid: "bafyhead",
-                cursor: "boot-gw:1",
-              }),
-            ),
-          },
-          kernel: {
-            ping: vi.fn().mockResolvedValue({}),
-            inspect: vi.fn().mockResolvedValue({
-              abiVersion: "2.0.0",
-              implementation: { name: "ipab-kernel", version: "0.4.0-rc.2" },
-              deviceId: "dev-gw",
-              cursor: "boot-gw:1",
-            }),
-          },
-          session: {
-            list: vi
-              .fn()
-              .mockResolvedValue({ cursor: "boot-gw:1", processes: [] }),
-          },
-          trust: {
-            evaluate: vi
-              .fn()
-              .mockResolvedValue({ trusted: true, epoch: "1", barrier: "b1" }),
-          },
-          subscribeEvents: vi.fn((opts: { signal?: AbortSignal }) =>
-            sseQueue.subscribe(opts.signal),
-          ),
-        } as unknown as KernelClient;
-
-        const host = new L1Host({
-          stateDir,
-          verifyDirectory: false,
-          maintenanceIntervalMs: 0,
-          ...(FAST_WIN_ENDPOINT_DEPS
-            ? { endpointDeps: FAST_WIN_ENDPOINT_DEPS }
-            : {}),
-          gatewayOptions: {
-            initTimeoutMs: 50,
-            controller: {
-              start: () => Promise.reject(new Error("EADDRINUSE")),
-              stop: vi.fn(),
-            },
-          },
-          watchdogOptions: {
-            deps: {
-              deriveEndpoint: () => "mock://kernel-gw",
-              spawnProcess: () => createFakeChildProcess(),
-              createClient: () => mockKernelClient,
-              stopProcess: () => Promise.resolve(),
-            },
-          },
-        });
-        try {
-          await host.start();
-          await host.waitForGatewayInit();
-          expect(host.getHostApi()).toBeDefined();
-          const ipc = new L1IpcClient({ endpoint: host.getEndpoint() });
-          const st = await ipc.hostStatus();
-          expect(st.watchdog.state).toBe("healthy");
-          expect(st.watchdog.restartCount).toBe(0);
-          expect(st.gateway).toEqual({
-            enabled: true,
-            state: "unavailable",
-            reason: "GATEWAY_FAILED",
-            listening: false,
-          });
-        } finally {
-          sseQueue.close();
-          await host.stop();
-        }
+        await writeFile(config, original);
+        const startup = host.start();
+        await expect(startup).rejects.toMatchObject({ code: "CONFIG_INVALID" });
+        await expect(startup).rejects.toThrow(/obsolete\.enabled/);
+        expect(spawnProcess).not.toHaveBeenCalled();
+        expect(await readFile(config, "utf8")).toBe(original);
+        expect(existsSync(getWorkbenchLockPath(stateDir))).toBe(false);
       } finally {
+        await host.stop();
         await rm(stateDir, { recursive: true, force: true });
       }
     });
@@ -2440,159 +2207,133 @@ describe(
       }
     });
 
-    it("rolls back owned kernel, IPC server, PID file, and lock when signal aborts during ipcServer.start() or gatewayInit (STAB-04)", async () => {
-      for (const abortPhase of ["ipcServer", "gatewayInit"] as const) {
-        const stateDir = await mkdtemp(
-          path.join(tmpdir(), `ipab-l1-host-late-abort-${abortPhase}-`),
-        );
-        const sseQueue = new EventBroadcaster<KernelSseEvent>();
-        const fakeChild = createFakeChildProcess();
-        let spawned = false;
-        const stopProcess = vi.fn(() => Promise.resolve());
-        const pidFilePath = path.join(stateDir, formatKernelPidFilename(42424));
-        const lockPath = path.join(stateDir, "workbench.lock");
-        const abortController = new AbortController();
-        const abortError = new Error(
-          `Host startup interrupted during ${abortPhase}`,
-        );
+    it("rolls back owned kernel, IPC server, PID file, and lock when signal aborts during ipcServer.start() (STAB-04)", async () => {
+      const abortPhase = "ipcServer";
+      const stateDir = await mkdtemp(
+        path.join(tmpdir(), `ipab-l1-host-late-abort-${abortPhase}-`),
+      );
+      const sseQueue = new EventBroadcaster<KernelSseEvent>();
+      const fakeChild = createFakeChildProcess();
+      let spawned = false;
+      const stopProcess = vi.fn(() => Promise.resolve());
+      const pidFilePath = path.join(stateDir, formatKernelPidFilename(42424));
+      const lockPath = path.join(stateDir, "workbench.lock");
+      const abortController = new AbortController();
+      const abortError = new Error(
+        `Host startup interrupted during ${abortPhase}`,
+      );
 
-        const mockKernelClient = {
-          endpoint: `mock://kernel-late-abort-${abortPhase}`,
-          root: {
-            inspect: vi.fn(() =>
-              Promise.resolve({
-                rootId: "main",
-                expiresAt: null,
-                headCid: "bafyhead",
-                cursor: `boot-late-abort-${abortPhase}:1`,
-              }),
-            ),
-          },
-          kernel: {
-            ping: vi.fn(() =>
-              spawned
-                ? Promise.resolve({ ok: true })
-                : Promise.reject(
-                    Object.assign(new Error("not started"), {
-                      code: "ECONNREFUSED",
-                    }),
-                  ),
-            ),
-            inspect: vi.fn().mockResolvedValue({
-              abiVersion: "2.0.0",
-              implementation: { name: "ipab-kernel", version: "0.4.0-rc.2" },
-              deviceId: `dev-late-abort-${abortPhase}`,
+      const mockKernelClient = {
+        endpoint: `mock://kernel-late-abort-${abortPhase}`,
+        root: {
+          inspect: vi.fn(() =>
+            Promise.resolve({
+              rootId: "main",
+              expiresAt: null,
+              headCid: "bafyhead",
               cursor: `boot-late-abort-${abortPhase}:1`,
             }),
-          },
-          session: {
-            list: vi.fn().mockResolvedValue({
-              cursor: `boot-late-abort-${abortPhase}:1`,
-              processes: [],
-            }),
-          },
-          trust: {
-            inspect: vi.fn().mockResolvedValue({
-              root: "root-1",
-              generation: "1",
-              epoch: "1",
-              roster: null,
-            }),
-            evaluate: vi.fn().mockResolvedValue({
-              trusted: true,
-              epoch: "1",
-              barrier: "b1",
-            }),
-          },
-          subscribeEvents: vi.fn((opts?: { signal?: AbortSignal }) =>
-            sseQueue.subscribe(opts?.signal),
           ),
-        } as unknown as KernelClient;
+        },
+        kernel: {
+          ping: vi.fn(() =>
+            spawned
+              ? Promise.resolve({ ok: true })
+              : Promise.reject(
+                  Object.assign(new Error("not started"), {
+                    code: "ECONNREFUSED",
+                  }),
+                ),
+          ),
+          inspect: vi.fn().mockResolvedValue({
+            abiVersion: "2.0.0",
+            implementation: { name: "ipab-kernel", version: "0.4.0-rc.2" },
+            deviceId: `dev-late-abort-${abortPhase}`,
+            cursor: `boot-late-abort-${abortPhase}:1`,
+          }),
+        },
+        session: {
+          list: vi.fn().mockResolvedValue({
+            cursor: `boot-late-abort-${abortPhase}:1`,
+            processes: [],
+          }),
+        },
+        trust: {
+          inspect: vi.fn().mockResolvedValue({
+            root: "root-1",
+            generation: "1",
+            epoch: "1",
+            roster: null,
+          }),
+          evaluate: vi.fn().mockResolvedValue({
+            trusted: true,
+            epoch: "1",
+            barrier: "b1",
+          }),
+        },
+        subscribeEvents: vi.fn((opts?: { signal?: AbortSignal }) =>
+          sseQueue.subscribe(opts?.signal),
+        ),
+      } as unknown as KernelClient;
 
-        const origIpcStart = Object.getOwnPropertyDescriptor(
-          L1IpcServer.prototype,
-          "start",
-        )?.value as (this: L1IpcServer) => Promise<void>;
-        const ipcStartSpy =
-          abortPhase === "ipcServer"
-            ? vi
-                .spyOn(L1IpcServer.prototype, "start")
-                .mockImplementation(async function (this: L1IpcServer) {
-                  await origIpcStart.call(this);
-                  abortController.abort(abortError);
-                })
-            : null;
-        const gatewayResolvers: Array<() => void> = [];
-        const gatewayStartSpy =
-          abortPhase === "gatewayInit"
-            ? vi
-                .spyOn(GatewayLifecycle.prototype, "startAsync")
-                .mockImplementation(() => {
-                  const p = new Promise<void>((resolve) => {
-                    gatewayResolvers.push(resolve);
-                  });
-                  queueMicrotask(() => {
-                    abortController.abort(abortError);
-                  });
-                  return p;
-                })
-            : null;
-
-        const host = new L1Host({
-          stateDir,
-          verifyDirectory: false,
-          maintenanceIntervalMs: 0,
-          ...(FAST_WIN_ENDPOINT_DEPS
-            ? { endpointDeps: FAST_WIN_ENDPOINT_DEPS }
-            : {}),
-          watchdogOptions: {
-            deps: {
-              resolveBinary: () => "mock-ipab-kernel",
-              deriveEndpoint: () => `mock://kernel-late-abort-${abortPhase}`,
-              spawnProcess: () => {
-                spawned = true;
-                return fakeChild;
-              },
-              createClient: () => mockKernelClient,
-              stopProcess,
-            },
-          },
+      const origIpcStart = Object.getOwnPropertyDescriptor(
+        L1IpcServer.prototype,
+        "start",
+      )?.value as (this: L1IpcServer) => Promise<void>;
+      const ipcStartSpy = vi
+        .spyOn(L1IpcServer.prototype, "start")
+        .mockImplementation(async function (this: L1IpcServer) {
+          await origIpcStart.call(this);
+          abortController.abort(abortError);
         });
 
-        try {
-          let resolvedStatus: unknown = null;
-          let caught: unknown;
-          try {
-            resolvedStatus = await host.start(abortController.signal);
-          } catch (err) {
-            caught = err;
-          }
-          expect(resolvedStatus).toBeNull();
-          expect(caught).toBe(abortError);
-          expect(spawned).toBe(true);
-          expect(stopProcess).toHaveBeenCalledTimes(1);
-          expect(stopProcess).toHaveBeenCalledWith(
-            fakeChild,
-            expect.any(Object),
-          );
-          expect(existsSync(pidFilePath)).toBe(false);
-          expect(existsSync(lockPath)).toBe(false);
+      const host = new L1Host({
+        stateDir,
+        verifyDirectory: false,
+        maintenanceIntervalMs: 0,
+        ...(FAST_WIN_ENDPOINT_DEPS
+          ? { endpointDeps: FAST_WIN_ENDPOINT_DEPS }
+          : {}),
+        watchdogOptions: {
+          deps: {
+            resolveBinary: () => "mock-ipab-kernel",
+            deriveEndpoint: () => `mock://kernel-late-abort-${abortPhase}`,
+            spawnProcess: () => {
+              spawned = true;
+              return fakeChild;
+            },
+            createClient: () => mockKernelClient,
+            stopProcess,
+          },
+        },
+      });
 
-          // IPC server must not remain listening after aborted startup.
-          const ipc = new L1IpcClient({ endpoint: host.getEndpoint() });
-          await expect(
-            ipc.hostStatus({ signal: AbortSignal.timeout(500) }),
-          ).rejects.toThrow();
-        } finally {
-          ipcStartSpy?.mockRestore();
-          gatewayStartSpy?.mockRestore();
-          for (const resolve of gatewayResolvers) {
-            resolve();
-          }
-          sseQueue.close();
-          await host.stop().catch(() => {});
-          await rm(stateDir, { recursive: true, force: true });
+      try {
+        let resolvedStatus: unknown = null;
+        let caught: unknown;
+        try {
+          resolvedStatus = await host.start(abortController.signal);
+        } catch (err) {
+          caught = err;
         }
+        expect(resolvedStatus).toBeNull();
+        expect(caught).toBe(abortError);
+        expect(spawned).toBe(true);
+        expect(stopProcess).toHaveBeenCalledTimes(1);
+        expect(stopProcess).toHaveBeenCalledWith(fakeChild, expect.any(Object));
+        expect(existsSync(pidFilePath)).toBe(false);
+        expect(existsSync(lockPath)).toBe(false);
+
+        // IPC server must not remain listening after aborted startup.
+        const ipc = new L1IpcClient({ endpoint: host.getEndpoint() });
+        await expect(
+          ipc.hostStatus({ signal: AbortSignal.timeout(500) }),
+        ).rejects.toThrow();
+      } finally {
+        ipcStartSpy.mockRestore();
+        sseQueue.close();
+        await host.stop().catch(() => {});
+        await rm(stateDir, { recursive: true, force: true });
       }
     });
   },

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -15,10 +15,6 @@ import {
   writeUserConfig,
   type HostApi,
 } from "@ipab/host-client";
-import {
-  GatewayLifecycle,
-  type GatewayController,
-} from "../src/gateway-controller.js";
 import {
   openKernelCarWithRange,
   openKernelEventStream,
@@ -134,7 +130,7 @@ function makeFakeRes() {
 }
 
 describe(
-  "Phase C infrastructure coverage (streams, routes, event-source, gateway, config, ipc, workbench)",
+  "Phase C infrastructure coverage (streams, routes, event-source, config, ipc, workbench)",
   { tags: ["unit"] },
   () => {
     it("covers l1-ipc-stream edge cases (registry, controllers, disconnect, sendJson/Error, media types, query, pump)", async () => {
@@ -577,7 +573,7 @@ describe(
         ),
       ).rejects.toMatchObject({ code: "ABORTED", statusCode: 499 });
 
-      // Connection error -> 502 BAD_GATEWAY
+      // Connection error -> 502 UPSTREAM_PROTOCOL_ERROR
       const missingEndpoint = makeTempPipeEndpoint("missing");
       await expect(
         openKernelEventStream(
@@ -585,7 +581,10 @@ describe(
           { topics: "*", sessions: "*" },
           new AbortController().signal,
         ),
-      ).rejects.toMatchObject({ code: "BAD_GATEWAY", statusCode: 502 });
+      ).rejects.toMatchObject({
+        code: "UPSTREAM_PROTOCOL_ERROR",
+        statusCode: 502,
+      });
       await expect(
         openKernelCarWithRange(
           missingEndpoint,
@@ -593,7 +592,10 @@ describe(
           "bytes=0-1",
           new AbortController().signal,
         ),
-      ).rejects.toMatchObject({ code: "BAD_GATEWAY", statusCode: 502 });
+      ).rejects.toMatchObject({
+        code: "UPSTREAM_PROTOCOL_ERROR",
+        statusCode: 502,
+      });
 
       // Mock server exercising all HTTP responses
       await withMockPipeServer(
@@ -680,7 +682,10 @@ describe(
               new AbortController().signal,
               30,
             ),
-          ).rejects.toMatchObject({ code: "GATEWAY_TIMEOUT", statusCode: 504 });
+          ).rejects.toMatchObject({
+            code: "UPSTREAM_TIMEOUT",
+            statusCode: 504,
+          });
 
           // Abort during handshake -> 499
           const midAbort = new AbortController();
@@ -716,7 +721,10 @@ describe(
               { topics: "*", sessions: "*", lastEventId: "bad-err" },
               new AbortController().signal,
             ),
-          ).rejects.toMatchObject({ code: "BAD_GATEWAY", statusCode: 502 });
+          ).rejects.toMatchObject({
+            code: "UPSTREAM_PROTOCOL_ERROR",
+            statusCode: 502,
+          });
 
           // Oversized error body -> 502
           await expect(
@@ -725,7 +733,10 @@ describe(
               { topics: "*", sessions: "*", lastEventId: "huge-err" },
               new AbortController().signal,
             ),
-          ).rejects.toMatchObject({ code: "BAD_GATEWAY", statusCode: 502 });
+          ).rejects.toMatchObject({
+            code: "UPSTREAM_PROTOCOL_ERROR",
+            statusCode: 502,
+          });
 
           // Wrong media type on 200 -> 502
           await expect(
@@ -734,7 +745,10 @@ describe(
               { topics: "*", sessions: "*", lastEventId: "bad-ct" },
               new AbortController().signal,
             ),
-          ).rejects.toMatchObject({ code: "BAD_GATEWAY", statusCode: 502 });
+          ).rejects.toMatchObject({
+            code: "UPSTREAM_PROTOCOL_ERROR",
+            statusCode: 502,
+          });
 
           // Valid SSE stream + idempotent cancel
           const okSse = await openKernelEventStream(
@@ -761,7 +775,10 @@ describe(
               "bytes=badjson",
               new AbortController().signal,
             ),
-          ).rejects.toMatchObject({ code: "BAD_GATEWAY", statusCode: 502 });
+          ).rejects.toMatchObject({
+            code: "UPSTREAM_PROTOCOL_ERROR",
+            statusCode: 502,
+          });
           await expect(
             openKernelCarWithRange(
               endpoint,
@@ -769,7 +786,10 @@ describe(
               "bytes=badhdr",
               new AbortController().signal,
             ),
-          ).rejects.toMatchObject({ code: "BAD_GATEWAY", statusCode: 502 });
+          ).rejects.toMatchObject({
+            code: "UPSTREAM_PROTOCOL_ERROR",
+            statusCode: 502,
+          });
 
           const okCar = await openKernelCarWithRange(
             endpoint,
@@ -782,103 +802,6 @@ describe(
           okCar.cancel();
         },
       );
-    });
-
-    it("covers GatewaySlot edge cases (sync throw in stop, non-Error throw, status sanitize, double stop, CONFIG_IO)", async () => {
-      const dir = await mkdtemp(path.join(tmpdir(), "ipab-gw-cov-"));
-      try {
-        await writeFile(
-          path.join(dir, "config.json"),
-          JSON.stringify({
-            "gateway.enabled": true,
-            "gateway.host": "127.0.0.1",
-            "gateway.port": 4123,
-            "gateway.identityRef": "ref:main",
-          }),
-          "utf8",
-        );
-
-        // Controller whose start() succeeds, status() returns custom status, and stop() throws synchronously
-        const ctrl1: GatewayController = {
-          start: () => Promise.resolve(),
-          stop: () => {
-            throw new Error("sync stop fail");
-          },
-          status: () => ({
-            enabled: true,
-            state: "unavailable",
-            reason: null,
-            listening: false,
-          }),
-        };
-        const slot1 = new GatewayLifecycle({
-          controller: ctrl1,
-          initTimeoutMs: 500,
-        });
-        await slot1.startAsync(dir);
-        expect(slot1.getStatus().listening).toBe(false);
-        // Double stop returns same promise
-        const p1 = slot1.stop();
-        const p2 = slot1.stop();
-        await Promise.all([p1, p2]);
-
-        // Controller whose start() throws non-Error string synchronously
-        const ctrl2: GatewayController = {
-          start: () => {
-            // eslint-disable-next-line @typescript-eslint/only-throw-error
-            throw "raw-string-error";
-          },
-          stop: () => Promise.resolve(),
-        };
-        const slot2 = new GatewayLifecycle({
-          controller: ctrl2,
-          initTimeoutMs: 500,
-        });
-        await slot2.startAsync(dir);
-        expect(slot2.getStatus().reason).toBe("GATEWAY_FAILED");
-        await slot2.stop();
-
-        // Controller whose start() rejects with non-Error
-        const ctrl3: GatewayController = {
-          // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors
-          start: () => Promise.reject("rejected-string"),
-          stop: () => Promise.reject(new Error("async stop fail")),
-        };
-        const slot3 = new GatewayLifecycle({
-          controller: ctrl3,
-          initTimeoutMs: 500,
-        });
-        await slot3.startAsync(dir);
-        expect(slot3.getStatus().reason).toBe("GATEWAY_FAILED");
-        await slot3.stop();
-
-        // Controller whose status() throws on live query
-        let throwStatus = false;
-        const ctrl4: GatewayController = {
-          start: () => Promise.resolve(),
-          stop: () => Promise.resolve(),
-          status: () => {
-            if (throwStatus) throw new Error("status boom");
-            return {
-              enabled: true,
-              state: "unavailable",
-              reason: "CUSTOM_REASON",
-              listening: false,
-            };
-          },
-        };
-        const slot4 = new GatewayLifecycle({
-          controller: ctrl4,
-          initTimeoutMs: 500,
-        });
-        await slot4.startAsync(dir);
-        expect(slot4.getStatus().reason).toBe("CUSTOM_REASON");
-        throwStatus = true;
-        expect(slot4.getStatus().reason).toBe("GATEWAY_FAILED");
-        await slot4.stop();
-      } finally {
-        await rm(dir, { recursive: true, force: true });
-      }
     });
 
     it("covers config.ts stateLocation fallbacks and writeUserConfigFile error cleanup", async () => {
@@ -903,7 +826,7 @@ describe(
       try {
         await mkdir(path.join(dir, "config.json"));
         await expect(
-          writeUserConfig(dir, { "gateway.enabled": false }),
+          writeUserConfig(dir, { "bundle.outputDir": "out" }),
         ).rejects.toThrow();
       } finally {
         await rm(dir, { recursive: true, force: true });
@@ -1047,7 +970,10 @@ describe(
           // downloadFile: bad headers 502, 404 HostFailureError, valid 200
           await expect(
             client.downloadFile({ target: { root: null, path: "/badhdr" } }),
-          ).rejects.toMatchObject({ code: "BAD_GATEWAY", statusCode: 502 });
+          ).rejects.toMatchObject({
+            code: "UPSTREAM_PROTOCOL_ERROR",
+            statusCode: 502,
+          });
           await expect(
             client.downloadFile({ target: { root: null, path: "/err404" } }),
           ).rejects.toBeInstanceOf(HostFailureError);
@@ -1062,7 +988,10 @@ describe(
           // downloadCar: bad headers 502, 404 HostFailureError, valid 200
           await expect(
             client.downloadCar({ target: { root: null, path: "/badhdr" } }),
-          ).rejects.toMatchObject({ code: "BAD_GATEWAY", statusCode: 502 });
+          ).rejects.toMatchObject({
+            code: "UPSTREAM_PROTOCOL_ERROR",
+            statusCode: 502,
+          });
           await expect(
             client.downloadCar({ target: { root: null, path: "/err404" } }),
           ).rejects.toBeInstanceOf(HostFailureError);
@@ -1089,7 +1018,10 @@ describe(
           ).rejects.toBeInstanceOf(HostFailureError);
           await expect(
             client.openEvents({ topics: "badct", sessions: "*" }),
-          ).rejects.toMatchObject({ code: "BAD_GATEWAY", statusCode: 502 });
+          ).rejects.toMatchObject({
+            code: "UPSTREAM_PROTOCOL_ERROR",
+            statusCode: 502,
+          });
           const ev = await client.openEvents({
             topics: ["content.headChanged"],
             sessions: ["*"],

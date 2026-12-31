@@ -3,6 +3,7 @@ import {
   copyFile,
   mkdir,
   mkdtemp,
+  readFile,
   readdir,
   realpath,
   rm,
@@ -60,12 +61,19 @@ try {
     throw new Error("Expected exactly two public package tarballs");
   const clientFile = `file:artifacts/${client}`;
   const hostFile = `file:artifacts/${host}`;
+  const { version: nodeTypes } = JSON.parse(
+    await readFile(
+      new URL(import.meta.resolve("@types/node/package.json")),
+      "utf8",
+    ),
+  );
   await writeFile(
     join(sandbox, "package.json"),
     JSON.stringify({
       private: true,
       type: "module",
       dependencies: { "@ipab/host-client": clientFile, "@ipab/host": hostFile },
+      devDependencies: { "@types/node": nodeTypes },
     }),
   );
   // Resolve the workspace dependency to the packed client, not a registry copy.
@@ -81,12 +89,33 @@ try {
     join(sandbox, "verify.mjs"),
     'import { verifyInstalled } from "./probe.mjs";\nawait verifyInstalled(import.meta.dirname);\n',
   );
+  await writeFile(
+    join(sandbox, "consumer.ts"),
+    `import type { L1Host, ActivityView } from "@ipab/host";
+import type { L1IpcClient, TrustInstallRequest } from "@ipab/host-client";
+import type * as managed from "@ipab/host/managed-service";
+export type PublicEntries = [L1Host, ActivityView, L1IpcClient, TrustInstallRequest, typeof managed];
+`,
+  );
   pnpm(sandbox, [
     "install",
     "--ignore-scripts",
     "--registry=https://registry.npmjs.org/",
   ]);
   run(sandbox, process.execPath, ["verify.mjs"]);
+  run(sandbox, process.execPath, [
+    fileURLToPath(import.meta.resolve("typescript/bin/tsc")),
+    "--ignoreConfig",
+    "--module",
+    "NodeNext",
+    "--target",
+    "ES2022",
+    "--types",
+    "node",
+    "--strict",
+    "--noEmit",
+    "consumer.ts",
+  ]);
 } finally {
   await rm(sandbox, {
     recursive: true,

@@ -45,7 +45,7 @@
   },
   "scripts": {
     "prepublishOnly": "node ../../scripts/lib/publish-gate.mjs check --workflow ci.yaml",
-    "build": "tsc --project tsconfig.build.json",
+    "build": "node ../../scripts/build-package.mjs",
     "lint-package": "publint --strict",
     "typecheck": "tsc --noEmit --project tsconfig.json",
     "test": "vitest run --root . --config ../../vitest.config.ts",

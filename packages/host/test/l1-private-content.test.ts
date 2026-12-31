@@ -220,14 +220,9 @@ describe("local content transfers", { tags: ["mock"] }, () => {
       () => ctx.signal,
     );
     const remote: HostCallContext = {
+      // @ts-expect-error Exercise invalid contexts from untyped callers.
       source: "remote",
       signal: ctx.signal,
-      principal: {
-        deviceId: "fixture",
-        root: "fixture",
-        generation: 1n,
-        epoch: 1n,
-      },
     };
     try {
       const historical = { root: cid, path: "/" };

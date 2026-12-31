@@ -1,5 +1,4 @@
 export * from "./config.js";
-export * from "./gateway-contract.js";
 export * from "./host-api.js";
 export * from "./host-error.js";
 export * from "./host-failure.js";

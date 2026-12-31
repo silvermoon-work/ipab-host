@@ -32,7 +32,10 @@ function gone(): never {
   return fail("temporaryRoot.gone", "Temporary root is no longer live.", 410);
 }
 
-function local(ctx: HostCallContext): void {
+function local(ctx: {
+  readonly source: unknown;
+  readonly signal: AbortSignal;
+}): void {
   if (ctx.source !== "local")
     fail("temporaryRoot.forbidden", "Temporary roots require local IPC.", 403);
   ctx.signal.throwIfAborted();
@@ -57,7 +60,11 @@ function ttl(input: unknown): number {
 
 function checkRoot(condition: boolean): void {
   if (!condition)
-    throw new HostApiError("BAD_GATEWAY", "Unexpected kernel lease root.", 502);
+    throw new HostApiError(
+      "UPSTREAM_PROTOCOL_ERROR",
+      "Unexpected kernel lease root.",
+      502,
+    );
 }
 
 function lease({ expiresAt }: RootSnapshot): TemporaryRootLease {

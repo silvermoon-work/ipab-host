@@ -1,6 +1,5 @@
 packages:
   - packages/host-client
-  - packages/gateway
   - packages/host
 
 engineStrict: true

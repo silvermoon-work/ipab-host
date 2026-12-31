@@ -1,10 +1,11 @@
-import path, { join } from "node:path";
+import path from "node:path";
 import {
   HostApiError,
   HostError,
   isL1TransportUnavailableError,
   L1_API_VERSION,
   resolveKernelStateDir,
+  readUserConfig,
   type HostApi,
   type KernelInfo,
   type L1HostStatusResponse,
@@ -18,12 +19,6 @@ import {
   inspectMainRoot,
   KernelIncompatibleError,
 } from "./kernel-abi.js";
-import {
-  createEmbeddedGatewayController,
-  GatewayLifecycle,
-  type GatewayLifecycleOptions,
-} from "./gateway-controller.js";
-import { GatewayMembershipSource } from "./gateway-membership.js";
 import { L1ActivityEventLog } from "./l1-activity-event-log.js";
 import {
   L1ActivityManager,
@@ -54,10 +49,9 @@ import {
   type L1TrustMonitorOptions,
 } from "./l1-trust-monitor.js";
 import { L1KernelWatchdog, type L1WatchdogOptions } from "./l1-watchdog.js";
-import { L1WebHost, type L1WebHostOptions } from "./l1-web-host.js";
 import { ManagedHomeLeases } from "./managed-home-leases.js";
 import { ManagedHomeUpgrade } from "./managed-home-upgrade.js";
-import { validateTrustRootFile } from "./trust-root.js";
+import { loadLocalTrustRoot, loadTrustRootFile } from "./trust-root.js";
 
 export const DEFAULT_MAINTENANCE_INTERVAL_MS = 5_000;
 export const DEFAULT_INITIAL_TRUST_PROBE_TIMEOUT_MS = 2_000;
@@ -84,7 +78,6 @@ export interface L1HostOptions {
     readonly beforeShutdown: () => Promise<void>;
   };
   readonly endpointDeps?: DeriveL1EndpointDeps;
-  readonly gatewayOptions?: GatewayLifecycleOptions;
   readonly activityOptions?: Partial<
     Pick<
       L1ActivityManagerOptions,
@@ -96,17 +89,6 @@ export interface L1HostOptions {
   >;
   readonly trustMonitorOptions?: Partial<
     Pick<L1TrustMonitorOptions, "fullSweepIntervalMs" | "reconnectDelayMs">
-  >;
-  readonly webHostOptions?: Partial<
-    Pick<
-      L1WebHostOptions,
-      | "reconnectGraceMs"
-      | "heartbeatIntervalMs"
-      | "rpcTimeoutMs"
-      | "maxConcurrentRpcPerTab"
-      | "maxRequestBodyBytes"
-      | "bindHost"
-    >
   >;
 }
 
@@ -192,7 +174,6 @@ async function sleepWithAbortSignal(
  * - Service Manager (`systemd`-style)
  * - ActivityManager (headless interactive sessions + LRU + single 5s `session.stop`)
  * - Handoff Note service (version CAS + append-only history)
- * - Optional isolated GatewayController lifecycle slot (zero TCP by default)
  * - Semantic HostApi + local UDS / Windows Named Pipe HTTP/1.1 IPC server
  */
 export class L1Host {
@@ -209,11 +190,7 @@ export class L1Host {
   private serviceManager: L1ServiceManager | null = null;
   private activityManager: L1ActivityManager | null = null;
   private eventLog: L1ActivityEventLog | null = null;
-  private webHost: L1WebHost | null = null;
   private handoffNote: L1HandoffNoteService | null = null;
-  private membershipSource: GatewayMembershipSource | null = null;
-  private gatewayLifecycle: GatewayLifecycle | null = null;
-  private gatewayInitPromise: Promise<void> | null = null;
   private hostApi: HostApi | null = null;
   private ipcServer: L1IpcServer | null = null;
   private managedHome: ManagedHomeUpgrade | null = null;
@@ -271,14 +248,6 @@ export class L1Host {
     return this.hostApi;
   }
 
-  getWebHost(): L1WebHost | null {
-    return this.webHost;
-  }
-
-  waitForGatewayInit(): Promise<void> {
-    return this.gatewayInitPromise ?? Promise.resolve();
-  }
-
   async start(signal?: AbortSignal): Promise<L1HostStatusResponse> {
     if (this.ipcServer) {
       return this.getStatus();
@@ -287,9 +256,12 @@ export class L1Host {
     this.stopPromise = null;
     this.stopped = false;
 
-    if (this.options.trustRoot !== undefined) {
-      await validateTrustRootFile(this.options.trustRoot);
-    }
+    const trustRootPath =
+      this.options.watchdogOptions?.trustRoot ?? this.options.trustRoot;
+    const trustRoot =
+      trustRootPath === undefined
+        ? null
+        : await loadTrustRootFile(trustRootPath);
 
     const verifyDirectory = this.options.verifyDirectory ?? true;
     await assertSharedStateDirectory(this.stateDir);
@@ -317,6 +289,8 @@ export class L1Host {
         await ensureSecureDirectory(path.join(this.stateDir, "runtime"));
       }
 
+      await readUserConfig(this.stateDir);
+
       const store = new L1Store(getL1StorePath(this.stateDir));
       this.store = store;
 
@@ -340,7 +314,7 @@ export class L1Host {
         ...compact({
           env: this.options.env,
           initTrust: this.options.initTrust,
-          trustRoot: this.options.trustRoot,
+          trustRoot: trustRootPath,
           nodeBin: this.options.nodeBin,
           binaryPath: this.options.binaryPath,
         }),
@@ -416,8 +390,6 @@ export class L1Host {
       const eventLog = new L1ActivityEventLog({ store });
       this.eventLog = eventLog;
 
-      let webHostRef: L1WebHost | null = null;
-
       const activityManager = new L1ActivityManager({
         ...this.options.activityOptions,
         store,
@@ -425,24 +397,10 @@ export class L1Host {
         getKernelSignal: () => this.getKernelWorkSignal(),
         workspaceHash: endpointInfo.stateHash,
         deviceId: info.deviceId,
-        hasBrowserAttachment: (activityId) =>
-          webHostRef?.hasBrowserAttachment(activityId) ?? false,
         onActivityEvent: (ev) => {
           eventLog.notifyEvent(ev);
-          if (ev.kind === "terminal" && ev.reason) {
-            webHostRef?.onActivityTerminated(ev.activityId, ev.reason);
-          }
         },
       });
-
-      const webHost = new L1WebHost({
-        ...this.options.webHostOptions,
-        store,
-        activityManager,
-        eventLog,
-      });
-      webHostRef = webHost;
-      this.webHost = webHost;
 
       // Seal orphaned interactive activities from any previous Host boot BEFORE
       // L1Reconciler starts so they are sealed as `host_restarted` rather than `exited`,
@@ -462,25 +420,11 @@ export class L1Host {
       this.reconciler = reconciler;
       await reconciler.start({ expectedBoot: boot, signal: startupSignal });
 
-      const membershipSource = new GatewayMembershipSource({
-        getKernelClient: () => this.getKernelClient(),
-        selfDeviceId: info.deviceId,
-        watermarkPath: join(this.stateDir, "gateway", "roster-watermark.json"),
-        syncCredentialsEnv: this.options.env ?? process.env,
-      });
-      this.membershipSource = membershipSource;
-
-      let gatewayLifecycleRef: GatewayLifecycle | null = null;
-
       const trustMonitor = new L1TrustMonitor({
         ...this.options.trustMonitorOptions,
         store,
         client,
         deviceId: info.deviceId,
-        onTrustChanged: () => {
-          membershipSource.invalidate();
-          void gatewayLifecycleRef?.refreshMembership();
-        },
         onActivityTrustRevoked: (activityId) => {
           activityManager.finishActivity(activityId, "trust_revoked");
         },
@@ -517,16 +461,13 @@ export class L1Host {
       } finally {
         clearTimeout(probeTimer);
       }
-      if (
-        this.options.trustRoot !== undefined &&
-        trustMonitor.isTrustUnavailable()
-      ) {
+      if (trustRootPath !== undefined && trustMonitor.isTrustUnavailable()) {
         throw new HostError(
-          `Kernel trust engine failed to initialize with --trust-root "${this.options.trustRoot}".`,
+          `Kernel trust engine failed to initialize with --trust-root "${trustRootPath}".`,
           1,
           "INVALID_TRUST_ROOT",
           "startup",
-          { trustRoot: this.options.trustRoot },
+          { trustRoot: trustRootPath },
         );
       }
       trustMonitor.start({ skipInitialScan: true });
@@ -565,20 +506,11 @@ export class L1Host {
         serviceManager,
         activityManager,
         eventLog,
-        webHost,
         handoffNote,
-        onTrustMutationStart: () => {
-          gatewayLifecycleRef?.beginTrustMutationBarrier();
-        },
-        onTrustMutated: async () => {
-          membershipSource.invalidate();
-          if (gatewayLifecycleRef?.getStatus().listening) {
-            await gatewayLifecycleRef.endTrustMutationBarrier();
-          } else {
-            await gatewayLifecycleRef?.endTrustMutationBarrier();
-            await membershipSource.readCurrent().catch(() => {});
-          }
-        },
+        getTrustRoot: () =>
+          trustRoot
+            ? Promise.resolve(trustRoot)
+            : loadLocalTrustRoot(this.stateDir),
       });
       this.hostApi = hostApi;
       const getGeneration = (): SharedKernelGeneration => {
@@ -609,21 +541,6 @@ export class L1Host {
       );
       this.privateRoot = privateRoot;
 
-      const gatewayLifecycle = new GatewayLifecycle({
-        ...this.options.gatewayOptions,
-        controller:
-          this.options.gatewayOptions?.controller ??
-          createEmbeddedGatewayController({
-            stateDir: this.stateDir,
-            hostApi,
-            membership: membershipSource,
-            deviceId: info.deviceId,
-            ...(this.options.env ? { env: this.options.env } : {}),
-          }),
-      });
-      gatewayLifecycleRef = gatewayLifecycle;
-      this.gatewayLifecycle = gatewayLifecycle;
-
       startupSignal.throwIfAborted();
       const managedHome = new ManagedHomeUpgrade(
         new ManagedHomeLeases(store.homes, lock.workbenchRunId, getGeneration),
@@ -652,13 +569,6 @@ export class L1Host {
       this.ipcServer = ipcServer;
       startupSignal.throwIfAborted();
 
-      // Isolated gateway initialization runs strictly AFTER local IPC is ready.
-      const gatewayInit = gatewayLifecycle.startAsync(this.stateDir);
-      this.gatewayInitPromise = gatewayInit;
-      if (!this.options.gatewayOptions?.controller) {
-        await awaitWithAbortSignal(gatewayInit, startupSignal);
-      }
-      startupSignal.throwIfAborted();
       this.started = true;
 
       const maintenanceIntervalMs =
@@ -705,12 +615,6 @@ export class L1Host {
       trustUnavailable:
         !visibleKernel || (this.trustMonitor?.isTrustUnavailable() ?? false),
       shutdownFence: workspace?.shutdownFence ?? false,
-      gateway: this.gatewayLifecycle?.getStatus() ?? {
-        enabled: null,
-        state: "unavailable",
-        reason: "INITIALIZING",
-        listening: false,
-      },
       capabilities: {
         activityExpectedSessionId: true,
         shutdownExpectedWorkbenchRunId: true,
@@ -740,7 +644,7 @@ export class L1Host {
 
   /**
    * Orderly shutdown with shutdown fence:
-   * 1. Persist shutdownFence = true & abort/stop optional GatewayController
+   * 1. Persist the shutdown fence and abort in-flight kernel work
    * 2. Close L1 IPC server (aborting active streams/SSE with bounded drain)
    * 3. Stop all running services & activities via single 5s L0 `session.stop`
    * 4. Stop TrustMonitor, Reconciler, and Watchdog (L0 process)
@@ -878,7 +782,6 @@ export class L1Host {
     );
     this.kernelEpoch.abort(reason);
     this.kernelRecoveryAbort?.abort(reason);
-    this.membershipSource?.invalidate();
     this.kernelMonitorStop ??= Promise.allSettled([
       this.reconciler?.stop(),
       this.trustMonitor?.stop(),
@@ -998,8 +901,7 @@ export class L1Host {
         const target = this.activityManager;
         this.activityManager = null;
         await safeRun(() => target.shutdownAll());
-        // Yield briefly so woken long-poll waiters can flush their terminal response
-        // before Gateway and IPC servers drain active connections.
+        // Let long-poll waiters flush their terminal response before draining IPC.
         await new Promise<void>((resolve) => {
           setImmediate(resolve);
         });
@@ -1007,17 +909,6 @@ export class L1Host {
       if (this.eventLog) {
         this.eventLog.dispose();
         this.eventLog = null;
-      }
-      if (this.webHost) {
-        const target = this.webHost;
-        this.webHost = null;
-        await safeRun(() => target.stop());
-      }
-      if (this.gatewayLifecycle) {
-        const target = this.gatewayLifecycle;
-        this.gatewayLifecycle = null;
-        this.gatewayInitPromise = null;
-        await safeRun(() => target.stop());
       }
       await safeRun(async () => {
         await this.kernelRecovery;

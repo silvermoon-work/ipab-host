@@ -33,7 +33,7 @@ async function readBoundedErrorBody(
     if (total > maxBytes) {
       res.destroy();
       throw new HostApiError(
-        "BAD_GATEWAY",
+        "UPSTREAM_PROTOCOL_ERROR",
         "Kernel error response exceeded maximum size.",
         502,
       );
@@ -55,9 +55,9 @@ async function readKernelNonOkError(
       return err;
     }
     if (err instanceof KernelProtocolError) {
-      return new HostApiError("BAD_GATEWAY", err.message, 502);
+      return new HostApiError("UPSTREAM_PROTOCOL_ERROR", err.message, 502);
     }
-    return new HostApiError("BAD_GATEWAY", String(err), 502);
+    return new HostApiError("UPSTREAM_PROTOCOL_ERROR", String(err), 502);
   }
 }
 
@@ -217,7 +217,7 @@ export async function openKernelEventStream(
             req.destroy();
             settler.reject(
               new HostApiError(
-                "GATEWAY_TIMEOUT",
+                "UPSTREAM_TIMEOUT",
                 "Kernel SSE handshake timed out.",
                 504,
               ),
@@ -233,7 +233,7 @@ export async function openKernelEventStream(
       signal.removeEventListener("abort", onAbortDuringHandshake);
       settler.reject(
         new HostApiError(
-          "BAD_GATEWAY",
+          "UPSTREAM_PROTOCOL_ERROR",
           `Kernel SSE connection failed: ${err.message}`,
           502,
         ),
@@ -259,7 +259,7 @@ export async function openKernelEventStream(
         req.destroy();
         settler.reject(
           new HostApiError(
-            "BAD_GATEWAY",
+            "UPSTREAM_PROTOCOL_ERROR",
             "Kernel SSE endpoint returned unexpected media type.",
             502,
           ),
@@ -337,7 +337,7 @@ export function openKernelCarWithRange(
       signal.removeEventListener("abort", onAbort);
       settler.reject(
         new HostApiError(
-          "BAD_GATEWAY",
+          "UPSTREAM_PROTOCOL_ERROR",
           `Kernel CAR connection failed: ${err.message}`,
           502,
         ),
@@ -366,7 +366,7 @@ export function openKernelCarWithRange(
         req.destroy();
         settler.reject(
           new HostApiError(
-            "BAD_GATEWAY",
+            "UPSTREAM_PROTOCOL_ERROR",
             "Missing required CAR download headers from kernel.",
             502,
           ),

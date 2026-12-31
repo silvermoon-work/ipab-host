@@ -234,10 +234,6 @@ export interface TrustApplyRequest {
   decision: SignedJws;
 }
 
-export type HostTrustApplyInput =
-  | { readonly decision: SignedJws; readonly roster?: never }
-  | { readonly roster: SignedJws; readonly decision?: never };
-
 export interface TrustApplyResponse {
   changed: boolean;
 }
@@ -524,7 +520,6 @@ export interface OpenActivityResult {
   readonly activityId: string;
   readonly sessionId: string | null;
   readonly attachmentId: string | null;
-  readonly webUrl?: string;
   readonly disposition: OpenDisposition;
   readonly activity: ActivityRecord;
 }
@@ -575,26 +570,4 @@ export interface L1WatchdogStatus {
   readonly info: KernelInfo | null;
   readonly restartCount: number;
   readonly shutdownFence: boolean;
-}
-
-export type GatewayState =
-  "disabled" | "starting" | "listening" | "unavailable" | "stopping";
-
-export interface GatewayMemberStatus {
-  readonly deviceId: string;
-  readonly authorized: boolean;
-  readonly connected: boolean;
-  readonly activeConnections: number;
-  readonly activeStreams: number;
-  readonly lastSuccessAt: string | null;
-}
-
-export interface GatewayStatus {
-  readonly enabled: boolean | null;
-  readonly state: GatewayState;
-  readonly reason: string | null;
-  readonly listening: boolean;
-  readonly endpoint?: string | null;
-  readonly lastSuccessAt?: string | null;
-  readonly members?: readonly GatewayMemberStatus[];
 }

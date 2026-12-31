@@ -1,6 +1,4 @@
 export * from "./doctor.js";
-export * from "./gateway-controller.js";
-export * from "./gateway-membership.js";
 export * from "./kernel-event-source.js";
 export * from "./kernel-host.js";
 export * from "./l1-activity-event-log.js";
@@ -19,5 +17,4 @@ export * from "./l1-service-manager.js";
 export * from "./l1-store.js";
 export * from "./l1-trust-monitor.js";
 export * from "./l1-watchdog.js";
-export * from "./l1-web-host.js";
 export * from "./trust-root.js";

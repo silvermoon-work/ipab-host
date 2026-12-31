@@ -29,7 +29,7 @@ import type {
   HandoffNoteHistoryEntry,
   HandoffNoteSetResult,
   Head,
-  HostTrustApplyInput,
+  TrustApplyRequest,
   Inspection,
   LogWindow,
   OpenActivityInput,
@@ -669,7 +669,7 @@ export class L1IpcClient {
   }
 
   trustApply(
-    input: HostTrustApplyInput,
+    input: TrustApplyRequest,
     opts?: L1IpcCallOptions,
   ): Promise<TrustApplyResponse> {
     return this.requestJson("POST", "/v1/trust/apply", input, opts);

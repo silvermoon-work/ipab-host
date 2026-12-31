@@ -1,10 +1,38 @@
-import { createPublicKey } from "node:crypto";
-import { readFile, stat } from "node:fs/promises";
+import { createHash, createPublicKey, type KeyObject } from "node:crypto";
+import { lstat, readFile, stat } from "node:fs/promises";
 import path from "node:path";
-import { HostError } from "@ipab/host-client";
+import { HostError, parseStrictJson } from "@ipab/host-client";
+import { defaultVerifyWindowsDirectoryAcl } from "./l1-endpoint.js";
 
 const MAX_TRUST_ROOT_FILE_BYTES = 64 * 1024;
 const ED25519_PUBLIC_KEY_BYTES = 32;
+
+export interface VerifiedRoot {
+  readonly id: string;
+  readonly publicKey: KeyObject;
+}
+
+export function isEd25519PublicJwk(
+  value: unknown,
+): value is { crv: "Ed25519"; kty: "OKP"; x: string } {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const { crv, kty, x } = value as Record<string, unknown>;
+  if (
+    crv !== "Ed25519" ||
+    kty !== "OKP" ||
+    typeof x !== "string" ||
+    "d" in value
+  ) {
+    return false;
+  }
+  const decoded = Buffer.from(x, "base64url");
+  return (
+    decoded.length === ED25519_PUBLIC_KEY_BYTES &&
+    decoded.toString("base64url") === x
+  );
+}
 
 function invalidTrustRootError(trustRoot: string, reason: string): HostError {
   return new HostError(
@@ -25,6 +53,42 @@ function invalidTrustRootError(trustRoot: string, reason: string): HostError {
  * trust-root paths fail fast without leaving behind locks, state, or an orphan kernel.
  */
 export async function validateTrustRootFile(trustRoot: string): Promise<void> {
+  await loadTrustRootFile(trustRoot);
+}
+
+export async function loadLocalTrustRoot(
+  stateDir: string,
+): Promise<VerifiedRoot | null> {
+  const dir = path.join(stateDir, "local-trust");
+  const file = path.join(dir, "root.jwk.json");
+  try {
+    const dirStat = await lstat(dir);
+    if (!dirStat.isDirectory()) return null;
+    if (process.platform === "win32") {
+      await defaultVerifyWindowsDirectoryAcl(dir);
+    } else if (
+      dirStat.uid !== process.geteuid?.() ||
+      (dirStat.mode & 0o077) !== 0
+    ) {
+      return null;
+    }
+    const fileStat = await lstat(file);
+    if (!fileStat.isFile() || fileStat.nlink !== 1) return null;
+    return await loadTrustRootFile(file);
+  } catch (error) {
+    if (
+      error instanceof HostError ||
+      (typeof error === "object" && error !== null && "code" in error)
+    ) {
+      return null; // No usable local authority can be established; installation fails closed.
+    }
+    throw error;
+  }
+}
+
+export async function loadTrustRootFile(
+  trustRoot: string,
+): Promise<VerifiedRoot> {
   if (typeof trustRoot !== "string" || trustRoot.trim().length === 0) {
     throw invalidTrustRootError(trustRoot, "path must be a non-empty string.");
   }
@@ -57,9 +121,9 @@ export async function validateTrustRootFile(trustRoot: string): Promise<void> {
     );
   }
 
-  let rawText: string;
+  let rawBytes: Buffer;
   try {
-    rawText = await readFile(resolvedPath, "utf8");
+    rawBytes = await readFile(resolvedPath);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     throw invalidTrustRootError(trustRoot, `failed to read file: ${message}`);
@@ -67,7 +131,7 @@ export async function validateTrustRootFile(trustRoot: string): Promise<void> {
 
   let parsed: unknown;
   try {
-    parsed = JSON.parse(rawText);
+    parsed = parseStrictJson(rawBytes, MAX_TRUST_ROOT_FILE_BYTES);
   } catch {
     throw invalidTrustRootError(trustRoot, "file is not valid JSON.");
   }
@@ -99,11 +163,7 @@ export async function validateTrustRootFile(trustRoot: string): Promise<void> {
     );
   }
 
-  const decodedX = Buffer.from(record.x, "base64url");
-  if (
-    decodedX.length !== ED25519_PUBLIC_KEY_BYTES ||
-    decodedX.toString("base64url") !== record.x
-  ) {
+  if (!isEd25519PublicJwk(record)) {
     throw invalidTrustRootError(
       trustRoot,
       'Ed25519 public JWK field "x" must be a canonical 32-byte base64url value.',
@@ -111,10 +171,11 @@ export async function validateTrustRootFile(trustRoot: string): Promise<void> {
   }
 
   try {
-    createPublicKey({
-      key: { kty: "OKP", crv: "Ed25519", x: record.x },
-      format: "jwk",
-    });
+    const key = { crv: record.crv, kty: record.kty, x: record.x };
+    return {
+      id: createHash("sha256").update(JSON.stringify(key)).digest("base64url"),
+      publicKey: createPublicKey({ key, format: "jwk" }),
+    };
   } catch {
     throw invalidTrustRootError(
       trustRoot,

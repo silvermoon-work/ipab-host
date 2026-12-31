@@ -26,6 +26,8 @@ import {
   type L1ServiceManager,
 } from "../src/l1-service-manager.js";
 import { L1StoreError } from "../src/l1-store.js";
+import type { VerifiedRoot } from "../src/trust-root.js";
+import { makeTrustIdentity, signRoster } from "./helpers/signed-trust.js";
 
 function makeCtx(signal?: AbortSignal): HostCallContext {
   return {
@@ -39,6 +41,7 @@ function createDeps(overrides?: {
   getKernelClient?: () => KernelClient;
   getKernelSignal?: () => AbortSignal;
   getDeviceId?: () => string;
+  getTrustRoot?: () => Promise<VerifiedRoot | null>;
 }) {
   const kernelClient = {
     endpoint: "mock://kernel",
@@ -217,18 +220,15 @@ function createDeps(overrides?: {
       },
       trustUnavailable: false,
       shutdownFence: false,
-      gateway: {
-        enabled: false,
-        state: "disabled",
-        reason: null,
-        listening: false,
-      },
     }),
     requestShutdown,
     isStopping: overrides?.isStopping ?? (() => false),
     getKernelClient: overrides?.getKernelClient ?? (() => kernelClient),
     ...(overrides?.getKernelSignal
       ? { getKernelSignal: overrides.getKernelSignal }
+      : {}),
+    ...(overrides?.getTrustRoot
+      ? { getTrustRoot: overrides.getTrustRoot }
       : {}),
     getDeviceId: overrides?.getDeviceId ?? (() => "dev-1"),
     serviceManager,
@@ -251,6 +251,142 @@ function createDeps(overrides?: {
 }
 
 describe("L1HostApi semantic layer (PC-01)", { tags: ["unit"] }, () => {
+  it("rejects malformed, unauthorized, stale and unverifiable Trust without L0 writes", async () => {
+    const root = makeTrustIdentity();
+    const other = makeTrustIdentity();
+    const installed = signRoster(root, "2", "2");
+    const authority = {
+      root: root.id,
+      generation: "2",
+      epoch: "2",
+      roster: installed,
+    };
+    const { api, kernelClient } = createDeps({
+      getTrustRoot: () => Promise.resolve(root),
+    });
+    const ctx = makeCtx();
+    vi.mocked(kernelClient.trust.inspect).mockResolvedValue(authority);
+
+    for (const input of [
+      null,
+      {},
+      { roster: " " },
+      { roster: 1 },
+      { roster: installed, decision: "decision" },
+      { roster: installed, root: root.id },
+      { roster: installed, publicKey: root.jwk },
+      { roster: installed, path: "other.json" },
+      { roster: "bad-compact" },
+    ]) {
+      // @ts-expect-error Exercise validation of untyped direct callers.
+      await expect(api.trust.install(input, ctx)).rejects.toMatchObject({
+        code: "INVALID_INPUT",
+        statusCode: 400,
+      });
+    }
+    await expect(
+      // @ts-expect-error A roster is not a decision, even for direct callers.
+      api.trust.apply({ roster: installed }, ctx),
+    ).rejects.toMatchObject({ code: "INVALID_INPUT", statusCode: 400 });
+    expect(kernelClient.trust.inspect).not.toHaveBeenCalled();
+    expect(kernelClient.trust.apply).not.toHaveBeenCalled();
+    for (const roster of [
+      signRoster(other, "3", "2"),
+      signRoster(root, "3", "2", [], other.privateKey),
+      signRoster(root, "1", "2"),
+      signRoster(root, "3", "1"),
+      signRoster(root, "2", "3"),
+    ]) {
+      await expect(api.trust.install({ roster }, ctx)).rejects.toMatchObject({
+        code: "FORBIDDEN",
+        statusCode: 403,
+      });
+    }
+    const candidate = signRoster(root, "3", "2");
+    for (const current of [
+      { ...authority, root: other.id },
+      { ...authority, roster: "damaged" },
+      { ...authority, generation: "3" },
+      { ...authority, epoch: "3" },
+      {
+        ...authority,
+        roster: signRoster(root, "2", "2", [], other.privateKey),
+      },
+    ]) {
+      vi.mocked(kernelClient.trust.inspect).mockResolvedValueOnce(current);
+      await expect(
+        api.trust.install({ roster: candidate }, ctx),
+      ).rejects.toMatchObject({ code: "TRUST_UNAVAILABLE", statusCode: 503 });
+    }
+    expect(kernelClient.trust.install).not.toHaveBeenCalled();
+
+    await api.trust.install({ roster: installed }, ctx);
+    await api.trust.install({ roster: candidate }, ctx);
+    expect(vi.mocked(kernelClient.trust.install).mock.calls).toEqual([
+      [{ roster: installed }, { signal: ctx.signal }],
+      [{ roster: candidate }, { signal: ctx.signal }],
+    ]);
+  });
+
+  it("serializes installs, propagates kernel rejection once, and never replays cancelled work in a new epoch", async () => {
+    const root = makeTrustIdentity();
+    let epoch = new AbortController();
+    const { api, kernelClient } = createDeps({
+      getTrustRoot: () => Promise.resolve(root),
+      getKernelSignal: () => epoch.signal,
+    });
+    vi.mocked(kernelClient.trust.inspect).mockResolvedValue({
+      root: root.id,
+      generation: "0",
+      epoch: "0",
+      roster: null,
+    });
+    let rejectInstall!: (e: Error) => void;
+    const install = vi.mocked(kernelClient.trust.install);
+    install.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectInstall = reject;
+        }),
+    );
+    const first = api.trust.install(
+      { roster: signRoster(root, "1", "1") },
+      makeCtx(),
+    );
+    await vi.waitFor(() => {
+      expect(install).toHaveBeenCalledTimes(1);
+    });
+    const queued = api.trust.install(
+      { roster: signRoster(root, "2", "1") },
+      makeCtx(),
+    );
+    expect(kernelClient.trust.inspect).toHaveBeenCalledTimes(1);
+    epoch.abort(new Error("kernel changed"));
+    epoch = new AbortController();
+    const firstResult = expect(first).rejects.toMatchObject({
+      code: "KERNEL_UNAVAILABLE",
+    });
+    const queuedResult = expect(queued).rejects.toMatchObject({
+      code: "KERNEL_UNAVAILABLE",
+    });
+    rejectInstall(new Error("kernel changed"));
+    await Promise.all([firstResult, queuedResult]);
+    expect(kernelClient.trust.install).toHaveBeenCalledTimes(1);
+
+    const next = { roster: signRoster(root, "3", "1") };
+    const timeout = new KernelApiError({
+      httpStatus: 408,
+      code: "protocol.timeout",
+      message: "commit timed out",
+      detail: null,
+    });
+    install.mockRejectedValueOnce(timeout);
+    await expect(api.trust.install(next, makeCtx())).rejects.toBe(timeout);
+    expect(kernelClient.trust.install).toHaveBeenCalledTimes(2);
+    await api.trust.install(next, makeCtx());
+    expect(kernelClient.trust.install).toHaveBeenCalledTimes(3);
+  });
+
   it("cancels old-epoch work and rejects new L0 calls without blocking status or shutdown", async () => {
     let epoch = new AbortController();
     const { api, actSpies } = createDeps({
@@ -386,7 +522,9 @@ describe("L1HostApi semantic layer (PC-01)", { tags: ["unit"] }, () => {
       { appCid: "bafy", deviceId: null, after: null, limit: 10 },
       ctx,
     );
-    await api.trust.install({ roster: "jws" }, ctx);
+    await expect(
+      api.trust.install({ roster: "jws" }, ctx),
+    ).rejects.toMatchObject({ code: "INVALID_INPUT" });
     await api.trust.apply({ decision: "jws" }, ctx);
 
     // Content
@@ -538,7 +676,10 @@ describe("L1HostApi semantic layer (PC-01)", { tags: ["unit"] }, () => {
     );
     await expect(
       api.content.inspect({ target: { root: null, path: "/" } }, ctx),
-    ).rejects.toMatchObject({ code: "BAD_GATEWAY", statusCode: 502 });
+    ).rejects.toMatchObject({
+      code: "UPSTREAM_PROTOCOL_ERROR",
+      statusCode: 502,
+    });
 
     svcSpies.inspect.mockImplementationOnce(() => {
       throw new ServiceManagerError("SERVICE_NOT_FOUND", "missing", {

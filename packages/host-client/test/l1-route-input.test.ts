@@ -399,23 +399,19 @@ describe("l1-route-input parsers", { tags: ["unit"] }, () => {
       roster: "jws-1",
     });
 
-    expect(parseTrustApplyBody({ decision: "dec-1" }, false)).toEqual({
+    expect(parseTrustApplyBody({ decision: "dec-1" })).toEqual({
       decision: "dec-1",
     });
-    expect(parseTrustApplyBody({ roster: "jws-2" }, true)).toEqual({
-      roster: "jws-2",
-    });
+    for (const body of [
+      { decision: "d", roster: "r" },
+      { roster: "jws-2" },
+      { decision: "   " },
+      {},
+      { decision: "d", root: "untrusted" },
+    ])
+      expect(() => parseTrustApplyBody(body)).toThrow();
     expect(() =>
-      parseTrustApplyBody({ decision: "d", roster: "r" }, true),
+      parseTrustInstallBody({ roster: "jws-2", path: "other.json" }),
     ).toThrow();
-    expect(() => parseTrustApplyBody({ roster: "jws-2" }, false)).toThrow();
-    expect(() => parseTrustApplyBody({ roster: "   " }, true)).toThrow();
-    expect(() => parseTrustApplyBody({}, false)).toThrow();
-    expect(() =>
-      parseTrustApplyBody({ decision: "d", root: "did:key:zExtra" }, true),
-    ).toThrow(/Unknown field "root"/);
-    expect(() =>
-      parseTrustApplyBody({ roster: "jws-2", path: "/etc/passwd" }, true),
-    ).toThrow(/Unknown field "path"/);
   });
 });

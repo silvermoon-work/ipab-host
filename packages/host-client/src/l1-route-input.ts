@@ -5,7 +5,7 @@ import type {
   ContentInspectRequest,
   ContentListRequest,
   ContentProbeRequest,
-  HostTrustApplyInput,
+  TrustApplyRequest,
   OpenActivityInput,
   Payload,
   RegisterServiceInput,
@@ -619,61 +619,27 @@ export function parseTrustListBody(
   return body as unknown as TrustListRequest;
 }
 
-export function parseTrustInstallBody(
-  body: Record<string, unknown>,
-): TrustInstallRequest {
-  return body as unknown as TrustInstallRequest;
-}
-
-export function parseTrustApplyBody(
-  body: Record<string, unknown>,
-  allowRoster: boolean,
-): HostTrustApplyInput {
-  for (const key of Object.keys(body)) {
-    if (key !== "decision" && key !== "roster") {
-      throw new L1IpcError(
-        "INVALID_INPUT",
-        `Unknown field "${key}" in trust.apply request.`,
-        400,
-      );
-    }
-  }
-  const hasDecision = body.decision !== undefined;
-  const hasRoster = body.roster !== undefined;
-  if (hasDecision && hasRoster) {
-    throw new L1IpcError(
-      "INVALID_INPUT",
-      'Fields "decision" and "roster" are mutually exclusive.',
-      400,
-    );
-  }
-  if (hasRoster) {
-    if (!allowRoster) {
-      throw new L1IpcError(
-        "INVALID_INPUT",
-        'Field "roster" is not accepted on local trust.apply; use trust.install instead.',
-        400,
-      );
-    }
-    if (typeof body.roster !== "string" || !body.roster.trim()) {
-      throw new L1IpcError(
-        "INVALID_INPUT",
-        'Field "roster" must be a nonempty string.',
-        400,
-      );
-    }
-    return { roster: body.roster };
-  }
+function parseTrustField(body: unknown, field: "roster" | "decision"): string {
   if (
-    !hasDecision ||
-    typeof body.decision !== "string" ||
-    !body.decision.trim()
+    typeof body !== "object" ||
+    body === null ||
+    Array.isArray(body) ||
+    Object.keys(body).some((key) => key !== field) ||
+    !Object.hasOwn(body, field)
   ) {
     throw new L1IpcError(
       "INVALID_INPUT",
-      'Field "decision" must be a nonempty string.',
+      `Expected only field "${field}" in the Trust request.`,
       400,
     );
   }
-  return { decision: body.decision };
+  return reqStr(body as Record<string, unknown>, field);
+}
+
+export function parseTrustInstallBody(body: unknown): TrustInstallRequest {
+  return { roster: parseTrustField(body, "roster") };
+}
+
+export function parseTrustApplyBody(body: unknown): TrustApplyRequest {
+  return { decision: parseTrustField(body, "decision") };
 }

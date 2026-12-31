@@ -6,13 +6,16 @@ import { fileURLToPath } from "node:url";
 
 const client = "@ipab/host-client";
 const host = "@ipab/host";
-const hostExports = [
-  ".",
-  "./gateway",
-  "./gateway-client",
-  "./gateway-identity",
-  "./managed-service",
-  "./package.json",
+const hostExports = [".", "./managed-service", "./package.json"];
+const hostDependencies = [
+  "@ipab/bundle",
+  "@ipab/host-client",
+  "@ipab/kernel",
+  "@ipab/kernel-client",
+  "@ipld/car",
+  "@ipld/dag-pb",
+  "koffi",
+  "multiformats",
 ];
 
 function inside(parent, child) {
@@ -35,6 +38,7 @@ export async function inspectPackage(root, name, entry, exports) {
   assert.equal(manifest.name, name, `Wrong package installed for ${name}`);
   assert.equal(manifest.private, false);
   assert.deepEqual(Object.keys(manifest.exports).sort(), [...exports].sort());
+  assert.equal(manifest.imports, undefined);
   for (const field of [
     "dependencies",
     "optionalDependencies",
@@ -42,7 +46,9 @@ export async function inspectPackage(root, name, entry, exports) {
   ]) {
     for (const [dependency, version] of Object.entries(manifest[field] ?? {})) {
       assert.equal(
-        name !== client && dependency !== "@ipab/gateway",
+        name === host &&
+          field === "dependencies" &&
+          hostDependencies.includes(dependency),
         true,
         `${name}: unexpected dependency ${dependency}`,
       );
@@ -71,24 +77,21 @@ export async function verifyInstalled(root) {
     "./package.json",
   ]);
   const h = await inspectPackage(root, host, resolveEntry(host), hostExports);
+  assert.deepEqual(
+    Object.keys(h.manifest.dependencies).sort(),
+    hostDependencies,
+  );
   assert.equal(h.manifest.dependencies[client], c.manifest.version);
   const resolveFromHost = createRequire(h.manifestPath);
   assert.equal(
     await realpath(resolveFromHost.resolve(`${client}/package.json`)),
     c.manifestPath,
   );
-  assert.throws(() => resolveFromHost.resolve("@ipab/gateway/package.json"), {
-    code: "MODULE_NOT_FOUND",
-  });
-  for (const name of ["#gateway", "#embedded-client", "#embedded-identity"]) {
-    const targets = h.manifest.imports[name];
-    for (const file of [targets.types, targets.default]) {
-      assert.ok(inside(h.dir, await realpath(resolve(h.dir, file))), file);
-    }
-    assert.ok(
-      inside(h.dir, await realpath(resolveFromHost.resolve(name))),
-      name,
-    );
+  for (const info of [c, h]) {
+    const json = await import(`${info.manifest.name}/package.json`, {
+      with: { type: "json" },
+    });
+    assert.equal(json.default.name, info.manifest.name);
   }
   await access(resolve(h.dir, "src/windows-host-supervisor.cs"));
 
@@ -112,16 +115,10 @@ export async function verifyInstalled(root) {
       const name = subpath === "." ? host : `${host}${subpath.slice(1)}`;
       await import(name);
     }
-    for (const name of ["#gateway", "#embedded-client", "#embedded-identity"]) {
-      assert.ok(
-        loaded.has(resolveFromHost.resolve(name)),
-        `${name} was not loaded from the embedded gateway`,
-      );
-    }
   } finally {
     hook.deregister();
   }
   console.log(
-    "Isolated tarballs: client boundary, Host exports, declarations, embedded gateway and Windows supervisor verified",
+    "Isolated tarballs: client boundary, Host exports, dependencies and Windows supervisor verified",
   );
 }

@@ -273,25 +273,6 @@ importers:
         specifier: 'catalog:'
         version: 2.9.1
 
-  packages/gateway:
-    dependencies:
-      '@ipab/host-client':
-        specifier: workspace:*
-        version: link:../host-client
-    devDependencies:
-      '@types/node':
-        specifier: 'catalog:'
-        version: 26.6.6
-      '@vitest/coverage-v8':
-        specifier: 'catalog:'
-        version: 5.1.0(vitest@5.1.0)
-      typescript:
-        specifier: 'catalog:'
-        version: 6.0.3
-      vitest:
-        specifier: 'catalog:'
-        version: 5.1.0(@types/node@26.6.6)(@vitest/coverage-v8@5.1.0)(vite@8.4.6(@types/node@26.6.6)(yaml@2.9.1))
-
   packages/host:
     dependencies:
       '@ipab/bundle':
@@ -319,9 +300,6 @@ importers:
         specifier: 'catalog:'
         version: 14.0.5
     devDependencies:
-      '@ipab/gateway':
-        specifier: workspace:*
-        version: link:../gateway
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.6

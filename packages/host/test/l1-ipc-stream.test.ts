@@ -332,12 +332,6 @@ describe(
           },
           trustUnavailable: false,
           shutdownFence: false,
-          gateway: {
-            enabled: false,
-            state: "disabled",
-            reason: null,
-            listening: false,
-          },
         }),
         requestShutdown: vi.fn(),
         isStopping: () => false,
@@ -1268,12 +1262,6 @@ describe(
             },
             trustUnavailable: false,
             shutdownFence: false,
-            gateway: {
-              enabled: false,
-              state: "disabled" as const,
-              reason: null,
-              listening: false as const,
-            },
           };
           const baseApi = createL1HostApi({
             getStatus: () => mockStatus,
@@ -1379,12 +1367,6 @@ describe(
               },
               trustUnavailable: false,
               shutdownFence: false,
-              gateway: {
-                enabled: false,
-                state: "disabled",
-                reason: null,
-                listening: false,
-              },
             }),
             requestShutdown: vi.fn(),
             isStopping: () => false,

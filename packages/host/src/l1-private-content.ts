@@ -52,7 +52,10 @@ export async function assertSharedStateDirectory(
   }
 }
 
-function assertLocal(ctx: HostCallContext): void {
+function assertLocal(ctx: {
+  readonly source: unknown;
+  readonly signal: AbortSignal;
+}): void {
   if (ctx.source !== "local") {
     throw new HostApiError(
       "PRIVATE_LOCAL_ONLY",

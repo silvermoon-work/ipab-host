@@ -17,7 +17,7 @@
   },
   "packageManager": "pnpm@12.29.0",
   "scripts": {
-    "build": "pnpm --filter @ipab/host-client build && pnpm --filter @ipab/gateway build && pnpm --filter @ipab/host build",
+    "build": "pnpm --filter @ipab/host-client build && pnpm --filter @ipab/host build",
     "check": "pnpm format-check && pnpm build && pnpm lint && pnpm typecheck && pnpm lint-package && pnpm test-ci",
     "format": "prettier --write .",
     "format-check": "prettier --check .",
@@ -27,7 +27,7 @@
     "test": "pnpm test-ci && pnpm test-native && pnpm test-gc-fast",
     "test-ci": "pnpm -r --workspace-concurrency=1 test-ci && pnpm test-scripts",
     "test-scripts": "node --test scripts/test/*.test.mjs",
-    "test-native": "pnpm --filter @ipab/host exec vitest run --root . --config ../../vitest.config.ts --reporter=verbose --silent=false kernel-host.test.ts gateway-real-l0.test.ts h6-gc-native.test.ts h5-migration.test.ts",
+    "test-native": "pnpm --filter @ipab/host exec vitest run --root . --config ../../vitest.config.ts --reporter=verbose --silent=false kernel-host.test.ts l1-local-native.test.ts h6-gc-native.test.ts h5-migration.test.ts",
     "test-gc-fast": "pnpm --filter @ipab/host exec vitest run --root . --config ../../vitest.config.ts --reporter=verbose --silent=false h6-gc-fast.test.ts",
     "test-gc-long": "pnpm --filter @ipab/host exec vitest run --root . --config ../../vitest.config.ts h6-gc-e2e.test.ts",
     "test-package-smoke": "node scripts/package-smoke.mjs"

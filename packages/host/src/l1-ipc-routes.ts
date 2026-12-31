@@ -1,9 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import type {
-  TrustApplyRequest,
-  TrustInstallRequest,
-  TrustListRequest,
-} from "@ipab/kernel-client";
+import type { TrustListRequest } from "@ipab/kernel-client";
 import {
   HostFailureError,
   parseActivitiesNotifyBody,
@@ -11,6 +7,8 @@ import {
   parseActivitiesWaitBody,
   assertContentPath,
   assertAllowedContentFields,
+  parseTrustInstallBody,
+  parseTrustApplyBody,
   assertNoContentQuery,
   parseContentCommitBody,
   parseContentInspectBody,
@@ -657,13 +655,13 @@ const ROUTE_TABLE: Readonly<
     ),
   },
   "/v1/trust/install": {
-    POST: jsonPostRoute(false, (body, hostApi, ctx) =>
-      hostApi.trust.install(body as unknown as TrustInstallRequest, ctx),
+    POST: jsonPostRoute(true, (body, hostApi, ctx) =>
+      hostApi.trust.install(parseTrustInstallBody(body), ctx),
     ),
   },
   "/v1/trust/apply": {
-    POST: jsonPostRoute(false, (body, hostApi, ctx) =>
-      hostApi.trust.apply(body as unknown as TrustApplyRequest, ctx),
+    POST: jsonPostRoute(true, (body, hostApi, ctx) =>
+      hostApi.trust.apply(parseTrustApplyBody(body), ctx),
     ),
   },
 

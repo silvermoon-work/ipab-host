@@ -146,7 +146,7 @@ export function throwErrorFromResponse(
   } catch (err) {
     const reason = err instanceof HostProtocolError ? `: ${err.message}` : "";
     throw new L1IpcError(
-      "BAD_GATEWAY",
+      "UPSTREAM_PROTOCOL_ERROR",
       `${label} returned malformed error response (${String(statusCode)})${reason}.`,
       502,
     );
@@ -214,7 +214,7 @@ function createClientSettler<T>(
 }
 
 /**
- * Shared HTTP/1.1 codec for local L1 IPC and remote Gateway mTLS clients.
+ * HTTP/1.1 codec for local L1 IPC.
  * Handles bounded JSON requests, streaming file/CAR uploads, file/CAR downloads,
  * and SSE event streams.
  */
@@ -332,7 +332,7 @@ export class L1HttpClient {
       return JSON.parse(response.body.toString("utf8")) as T;
     } catch {
       throw new L1IpcError(
-        "BAD_GATEWAY",
+        "UPSTREAM_PROTOCOL_ERROR",
         `${this.label} returned malformed JSON response.`,
         502,
       );
@@ -566,7 +566,7 @@ export class L1HttpClient {
           res.destroy();
           settler.reject(
             new L1IpcError(
-              "BAD_GATEWAY",
+              "UPSTREAM_PROTOCOL_ERROR",
               "Missing or inconsistent file download headers.",
               502,
             ),
@@ -625,7 +625,7 @@ export class L1HttpClient {
           res.destroy();
           settler.reject(
             new L1IpcError(
-              "BAD_GATEWAY",
+              "UPSTREAM_PROTOCOL_ERROR",
               "Missing required CAR download headers.",
               502,
             ),
@@ -705,7 +705,7 @@ export class L1HttpClient {
           options.signal?.removeEventListener("abort", onAbortBeforeResponse);
           settler.reject(
             new L1IpcError(
-              "BAD_GATEWAY",
+              "UPSTREAM_PROTOCOL_ERROR",
               `${this.label} event stream returned unexpected media type.`,
               502,
             ),

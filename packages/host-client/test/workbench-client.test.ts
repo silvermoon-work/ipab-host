@@ -5,10 +5,8 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
   createL1WorkbenchClient,
-  HostError,
   L1IpcClient,
   L1IpcError,
-  validateRemoteName,
   withWorkbench,
   type WorkbenchClient,
 } from "../src/index.js";
@@ -72,17 +70,6 @@ describe(
   "WorkbenchClient facade and withWorkbench lifecycle",
   { tags: ["unit"] },
   () => {
-    it("validates remote names strictly", () => {
-      expect(validateRemoteName("workstation-1.local")).toBe(
-        "workstation-1.local",
-      );
-      expect(() => validateRemoteName("")).toThrow(HostError);
-      expect(() => validateRemoteName("https://example.com")).toThrow(
-        HostError,
-      );
-      expect(() => validateRemoteName("-bad")).toThrow(HostError);
-    });
-
     it("narrows L1IpcClient via createL1WorkbenchClient without exposing request()", async () => {
       const ipc = new L1IpcClient({ endpoint: "/tmp/unused.sock" });
       const reqSpy = vi
@@ -176,50 +163,19 @@ describe(
       expect(ev).toHaveBeenCalledTimes(1);
     });
 
-    it("handles remote targets without touching local state", async () => {
-      await expect(
-        withWorkbench({ kind: "remote", name: "lab" }, () =>
-          Promise.resolve(1),
-        ),
-      ).rejects.toMatchObject({ code: "REMOTE_UNKNOWN" });
-
-      await expect(
-        withWorkbench(
-          { kind: "remote", name: "lab" },
-          () => Promise.resolve(1),
-          {
-            remoteResolver: { resolve: (name) => ({ name }) },
-          },
-        ),
-      ).rejects.toMatchObject({ code: "REMOTE_UNAVAILABLE" });
-
-      await expect(
-        withWorkbench(
-          { kind: "remote", name: "lab" },
-          () => Promise.resolve(1),
-          {
-            remoteResolver: { resolve: (name) => ({ name }) },
-            remoteConnector: {
-              connect: () => Promise.reject(new Error("dial failed")),
-            },
-          },
-        ),
-      ).rejects.toMatchObject({ code: "REMOTE_UNAVAILABLE" });
-
-      const ok = await withWorkbench(
-        { kind: "remote", name: "lab" },
-        async (c) => {
-          await c.hostStatus();
-          return "connected";
+    it("rejects a nonlocal JS target before reading its state directory", async () => {
+      const target = {
+        kind: "remote",
+        get stateDir(): string {
+          throw new Error("must not touch state");
         },
-        {
-          remoteResolver: { resolve: (name) => ({ name }) },
-          remoteConnector: {
-            connect: (_d, fn) => fn(makeStubClient()),
-          },
-        },
-      );
-      expect(ok).toBe("connected");
+      };
+      const fn = vi.fn();
+      // @ts-expect-error Exercise untyped JavaScript callers.
+      await expect(withWorkbench(target, fn)).rejects.toMatchObject({
+        code: "INVALID_ARGUMENT",
+      });
+      expect(fn).not.toHaveBeenCalled();
     });
 
     it("connects to an existing local host with eager hostStatus probe and never creates missing stateDir", async () => {
@@ -339,27 +295,6 @@ describe(
               : undefined,
           ),
         ).rejects.toMatchObject({ code: "HOST_NOT_RUNNING" });
-
-        // remote mode: non-Error thrown by remoteConnector wraps String(err)
-        await expect(
-          withWorkbench(
-            { kind: "remote", name: "test-remote" },
-            () => Promise.resolve("never"),
-            {
-              remoteResolver: {
-                resolve: (name: string) => ({
-                  name,
-                  endpoint: "http://127.0.0.1:9999",
-                }),
-              },
-              remoteConnector: {
-                connect: () =>
-                  // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors
-                  Promise.reject("non-error-remote-failure"),
-              },
-            },
-          ),
-        ).rejects.toThrow(/non-error-remote-failure/);
 
         // missing stateDir without createLocalClient throws HOST_NOT_RUNNING
         const absentStateDir = path.join(dir, "does-not-exist-state");

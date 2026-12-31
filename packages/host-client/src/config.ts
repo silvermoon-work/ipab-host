@@ -1,24 +1,17 @@
 import { randomBytes } from "node:crypto";
 import { mkdir, open, readFile, rename, unlink } from "node:fs/promises";
-import { isIP } from "node:net";
 import { join, resolve } from "node:path";
 import { HostError, syntax } from "./host-error.js";
 import { managedLocations, readManagedLocation } from "./managed-location.js";
 
-export type ConfigKey =
-  | "bundle.outputDir"
-  | "gateway.enabled"
-  | "gateway.host"
-  | "gateway.port"
-  | "gateway.identityRef";
-export type ConfigValue = string | boolean | number | null;
+export type ConfigKey = "bundle.outputDir";
+export type ConfigValue = string;
 export type Source = "flag" | "env" | "user" | "default";
 export type ConfigErrorCode =
   "CONFIG_IO" | "CONFIG_JSON_INVALID" | "CONFIG_INVALID";
 
 export interface GlobalOptions {
   stateDir?: string;
-  remote?: string;
   json: boolean;
 }
 
@@ -42,18 +35,7 @@ export type ConfigDiagnosticResult =
 
 export const defaults: Record<ConfigKey, ConfigValue> = {
   "bundle.outputDir": "dist",
-  "gateway.enabled": false,
-  "gateway.host": "127.0.0.1",
-  "gateway.port": null,
-  "gateway.identityRef": null,
 };
-
-const environments: Partial<Record<ConfigKey, string>> = {
-  "bundle.outputDir": "IPAB_BUNDLE_OUTPUT_DIR",
-};
-
-const PORT_TEXT_RE = /^[1-9][0-9]{0,4}$/;
-const IDENTITY_REF_RE = /^ref:[A-Za-z][A-Za-z0-9_-]{0,63}$/;
 
 export function configKey(key: string): ConfigKey {
   if (!Object.hasOwn(defaults, key)) {
@@ -62,74 +44,13 @@ export function configKey(key: string): ConfigKey {
   return key as ConfigKey;
 }
 
-export function parseValue(
-  key: ConfigKey,
-  value: unknown,
-  text = false,
-): ConfigValue {
-  switch (key) {
-    case "bundle.outputDir": {
-      if (typeof value === "string" && value.trim() && !value.includes("\0")) {
-        return value;
-      }
-      return syntax(
-        `Invalid value for ${key}; expected a nonempty directory path.`,
-      );
-    }
-    case "gateway.enabled": {
-      if (text) {
-        if (value === "true") return true;
-        if (value === "false") return false;
-      } else if (typeof value === "boolean") {
-        return value;
-      }
-      return syntax(
-        `Invalid value for ${key}; expected boolean true or false.`,
-      );
-    }
-    case "gateway.host": {
-      if (
-        typeof value === "string" &&
-        value.length > 0 &&
-        value.trim() === value &&
-        !value.includes("%") &&
-        isIP(value) !== 0
-      ) {
-        return value;
-      }
-      return syntax(
-        `Invalid value for ${key}; expected a bare IPv4 or IPv6 literal address.`,
-      );
-    }
-    case "gateway.port": {
-      if (text) {
-        if (typeof value === "string" && PORT_TEXT_RE.test(value)) {
-          const parsed = Number(value);
-          if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 65535) {
-            return parsed;
-          }
-        }
-      } else if (
-        typeof value === "number" &&
-        Number.isInteger(value) &&
-        value >= 1 &&
-        value <= 65535
-      ) {
-        return value;
-      }
-      return syntax(
-        `Invalid value for ${key}; expected an integer port between 1 and 65535.`,
-      );
-    }
-    case "gateway.identityRef": {
-      if (typeof value === "string" && IDENTITY_REF_RE.test(value)) {
-        return value;
-      }
-      return syntax(
-        `Invalid value for ${key}; expected a non-secret alias matching ref:<name>.`,
-      );
-    }
-  }
+export function parseValue(key: ConfigKey, value: unknown): ConfigValue {
+  configKey(key);
+  if (typeof value === "string" && value.trim() && !value.includes("\0"))
+    return value;
+  return syntax(
+    `Invalid value for ${key}; expected a nonempty directory path.`,
+  );
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -157,7 +78,7 @@ export function validateUserConfig(
     }
     const typedKey = key as ConfigKey;
     try {
-      result[typedKey] = parseValue(typedKey, entry, false);
+      result[typedKey] = parseValue(typedKey, entry);
     } catch {
       throw new HostError(
         `Invalid value for "${typedKey}" in config.json.`,
@@ -197,29 +118,24 @@ export function effectiveConfig(
   flags: GlobalOptions,
   env: NodeJS.ProcessEnv = process.env,
 ): ConfigItem[] {
-  const result = (Object.keys(defaults) as ConfigKey[]).map(
-    (key): ConfigItem => {
-      const environment = environments[key];
-      const variable = environment === undefined ? undefined : env[environment];
-      const environmental =
-        variable === undefined ? undefined : parseValue(key, variable, true);
-      return {
-        key,
-        value:
-          variable !== undefined
-            ? environmental!
-            : Object.hasOwn(user, key)
-              ? user[key]!
-              : defaults[key],
-        source:
-          variable !== undefined
-            ? "env"
-            : Object.hasOwn(user, key)
-              ? "user"
-              : "default",
-      };
+  const config = validateUserConfig(user);
+  const key = "bundle.outputDir";
+  const variable = env.IPAB_BUNDLE_OUTPUT_DIR;
+  const result: ConfigItem[] = [
+    {
+      key,
+      value:
+        variable === undefined
+          ? (config[key] ?? defaults[key])
+          : parseValue(key, variable),
+      source:
+        variable !== undefined
+          ? "env"
+          : config[key] === undefined
+            ? "default"
+            : "user",
     },
-  );
+  ];
   const location = stateLocation(flags, env);
   result.push({
     key: "state-dir",
@@ -320,29 +236,8 @@ export async function readUserConfig(
 
 export async function readBundleConfig(
   stateDir: string,
-): Promise<Partial<Pick<Record<ConfigKey, ConfigValue>, "bundle.outputDir">>> {
-  const rawResult = await readRawConfigObject(stateDir);
-  if (!rawResult.ok) {
-    throw new HostError(rawResult.message, 1, rawResult.code);
-  }
-  if (!rawResult.exists || !Object.hasOwn(rawResult.raw, "bundle.outputDir")) {
-    return {};
-  }
-  try {
-    return {
-      "bundle.outputDir": parseValue(
-        "bundle.outputDir",
-        rawResult.raw["bundle.outputDir"],
-        false,
-      ),
-    };
-  } catch {
-    throw new HostError(
-      'Invalid value for "bundle.outputDir" in config.json.',
-      1,
-      "CONFIG_INVALID",
-    );
-  }
+): Promise<Partial<Record<ConfigKey, ConfigValue>>> {
+  return readUserConfig(stateDir);
 }
 
 export async function writeUserConfig(
@@ -384,6 +279,7 @@ export async function updateUserConfigKey(
   key: ConfigKey,
   value: ConfigValue | undefined,
 ): Promise<Partial<Record<ConfigKey, ConfigValue>>> {
+  configKey(key);
   const rawResult = await readRawConfigObject(stateDir);
   if (!rawResult.ok) {
     throw new HostError(rawResult.message, 1, rawResult.code);

@@ -13,12 +13,11 @@ import type {
   ContentProbeRequest,
   Cursor,
   Evidence,
-  GatewayStatus,
   HandoffNoteCurrent,
   HandoffNoteHistoryEntry,
   HandoffNoteSetResult,
   Head,
-  HostTrustApplyInput,
+  TrustApplyRequest,
   Inspection,
   KernelInfo,
   L1WatchdogStatus,
@@ -38,22 +37,12 @@ import type {
   Verdict,
 } from "./host-types.js";
 
-export type HostCallSource = "local" | "remote";
+export type HostCallSource = "local";
 
-export interface RemotePrincipal {
-  readonly deviceId: string;
-  readonly root: string;
-  readonly generation: bigint;
-  readonly epoch: bigint;
+export interface HostCallContext {
+  readonly source: HostCallSource;
+  readonly signal: AbortSignal;
 }
-
-export type HostCallContext =
-  | { readonly source: "local"; readonly signal: AbortSignal }
-  | {
-      readonly source: "remote";
-      readonly principal: RemotePrincipal;
-      readonly signal: AbortSignal;
-    };
 
 export interface OpenBytes {
   readonly bytes: AsyncIterable<Uint8Array>;
@@ -99,7 +88,6 @@ export interface L1HostStatusResponse {
   readonly watchdog: L1WatchdogStatus;
   readonly trustUnavailable: boolean;
   readonly shutdownFence: boolean;
-  readonly gateway: GatewayStatus;
   readonly capabilities?: L1HostCapabilities;
 }
 
@@ -235,7 +223,7 @@ export interface TrustOps {
   list(input: TrustListRequest, ctx: HostCallContext): Promise<Evidence>;
   install(input: TrustInstallRequest, ctx: HostCallContext): Promise<Authority>;
   apply(
-    input: HostTrustApplyInput,
+    input: TrustApplyRequest,
     ctx: HostCallContext,
   ): Promise<TrustApplyResponse>;
 }

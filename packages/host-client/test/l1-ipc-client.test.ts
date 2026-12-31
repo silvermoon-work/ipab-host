@@ -274,10 +274,16 @@ describe("L1IpcClient unit tests", { tags: ["unit"] }, () => {
         });
         await expect(
           client.requestJson("GET", "/v1/malformed-json"),
-        ).rejects.toMatchObject({ code: "BAD_GATEWAY", statusCode: 502 });
+        ).rejects.toMatchObject({
+          code: "UPSTREAM_PROTOCOL_ERROR",
+          statusCode: 502,
+        });
         await expect(
           client.requestJson("GET", "/v1/malformed-error"),
-        ).rejects.toMatchObject({ code: "BAD_GATEWAY", statusCode: 502 });
+        ).rejects.toMatchObject({
+          code: "UPSTREAM_PROTOCOL_ERROR",
+          statusCode: 502,
+        });
         await expect(
           client.requestJson("GET", "/v1/ipc-error"),
         ).rejects.toMatchObject({
@@ -296,7 +302,10 @@ describe("L1IpcClient unit tests", { tags: ["unit"] }, () => {
           .catch((e: unknown) => e);
         expect(dupErr).not.toBeInstanceOf(HostFailureError);
         expect(dupErr).toBeInstanceOf(L1IpcError);
-        expect(dupErr).toMatchObject({ code: "BAD_GATEWAY", statusCode: 502 });
+        expect(dupErr).toMatchObject({
+          code: "UPSTREAM_PROTOCOL_ERROR",
+          statusCode: 502,
+        });
         const over17kErr = await client
           .requestJson("GET", "/v1/oversized-error-17k")
           .catch((e: unknown) => e);
@@ -590,7 +599,10 @@ describe("L1IpcClient unit tests", { tags: ["unit"] }, () => {
         ).rejects.toBeInstanceOf(HostFailureError);
         await expect(
           client.openEvents({ topics: "badct", sessions: "*" }),
-        ).rejects.toMatchObject({ code: "BAD_GATEWAY", statusCode: 502 });
+        ).rejects.toMatchObject({
+          code: "UPSTREAM_PROTOCOL_ERROR",
+          statusCode: 502,
+        });
 
         const ev = await client.openEvents({
           topics: ["content.headChanged"],
@@ -786,7 +798,10 @@ describe("L1IpcClient unit tests", { tags: ["unit"] }, () => {
 
         await expect(
           client.requestJson("GET", "/v1/err/non-json"),
-        ).rejects.toMatchObject({ code: "BAD_GATEWAY", statusCode: 502 });
+        ).rejects.toMatchObject({
+          code: "UPSTREAM_PROTOCOL_ERROR",
+          statusCode: 502,
+        });
 
         await expect(
           client.requestJson("GET", "/v1/err/array-json"),
@@ -832,12 +847,15 @@ describe("L1IpcClient unit tests", { tags: ["unit"] }, () => {
         });
         for await (const _ of dlCar.stream) void _;
 
-        // Missing Content-Type on CAR response -> BAD_GATEWAY
+        // Missing Content-Type on CAR response -> UPSTREAM_PROTOCOL_ERROR
         await expect(
           client.downloadCar({
             target: { root: "bafyroot1", path: "/badct" },
           }),
-        ).rejects.toMatchObject({ code: "BAD_GATEWAY", statusCode: 502 });
+        ).rejects.toMatchObject({
+          code: "UPSTREAM_PROTOCOL_ERROR",
+          statusCode: 502,
+        });
 
         // Missing Content-Type on JSON response -> mediaTypeBase(undefined)
         expect(await client.requestJson("GET", "/v1/ok/no-ct")).toEqual({

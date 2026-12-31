@@ -8,10 +8,6 @@ import { L1IpcClient, L1IpcError, MEDIA_TYPE_JSON } from "@ipab/host-client";
 import { describe, expect, it } from "vitest";
 import { doctorDevice, doctorText } from "../src/doctor.js";
 import {
-  GatewayLifecycle,
-  type GatewayController,
-} from "../src/gateway-controller.js";
-import {
   openKernelCarWithRange,
   openKernelEventStream,
 } from "../src/kernel-event-source.js";
@@ -151,94 +147,12 @@ describe("Host branch coverage polish", { tags: ["unit"] }, () => {
     }
   }, 120_000);
 
-  it("polishes gateway-controller, l1-host, kernel-event-source, and l1-ipc server branches", async () => {
+  it("polishes l1-host, kernel-event-source, and l1-ipc server branches", async () => {
     const dir = await mkdtemp(path.join(tmpdir(), "ipab-pol-host-"));
     try {
-      await writeFile(
-        path.join(dir, "config.json"),
-        JSON.stringify({
-          "gateway.enabled": true,
-          "gateway.port": 4123,
-          "gateway.identityRef": "ref:main",
-        }),
-        "utf8",
-      );
-      const ctrlUndef: GatewayController = {
-        start: () => Promise.resolve(),
-        stop: () => Promise.resolve(),
-        status: () => undefined as never,
-      };
-      const slotUndef = new GatewayLifecycle({ controller: ctrlUndef });
-      await slotUndef.startAsync(dir);
-      expect(slotUndef.getStatus().reason).toBe("C5_NOT_IMPLEMENTED");
-      await slotUndef.stop();
-
-      const ctrlDisabled: GatewayController = {
-        start: () => Promise.resolve(),
-        stop: () => Promise.resolve(),
-        status: () => ({
-          enabled: false,
-          state: "disabled",
-          reason: null,
-          listening: false,
-        }),
-      };
-      const slotDis = new GatewayLifecycle({ controller: ctrlDisabled });
-      await slotDis.startAsync(dir);
-      expect(slotDis.getStatus().state).toBe("disabled");
-      await slotDis.stop();
-
-      let resolvePending!: () => void;
-      const ctrlPending: GatewayController = {
-        start: () =>
-          new Promise<void>((r) => {
-            resolvePending = r;
-          }),
-        stop: () => Promise.resolve(),
-      };
-      const slotPend = new GatewayLifecycle({
-        controller: ctrlPending,
-        initTimeoutMs: 5_000,
-        stopTimeoutMs: 100,
-      });
-      const initP = slotPend.startAsync(dir);
-      await new Promise((r) => setTimeout(r, 15));
-      const stopP = slotPend.stop();
-      resolvePending();
-      await Promise.all([initP, stopP]);
-
-      let rejectLate!: (e: Error) => void;
-      const gwLate = new GatewayLifecycle({
-        controller: {
-          start: () =>
-            new Promise<void>((_r, rej) => {
-              rejectLate = rej;
-            }),
-          stop: () => Promise.resolve(),
-        },
-        initTimeoutMs: 5_000,
-        stopTimeoutMs: 50,
-      });
-      const initLate = gwLate.startAsync(dir);
-      await new Promise((r) => setTimeout(r, 15));
-      const stopLate = gwLate.stop();
-      rejectLate(new Error("late fail"));
-      await Promise.all([initLate, stopLate]);
-
-      const gwCancel = new GatewayLifecycle({
-        controller: {
-          start: () => Promise.resolve(),
-          stop: () => Promise.resolve(),
-        },
-      });
-      const pStart = gwCancel.startAsync(dir);
-      await gwCancel.stop();
-      await pStart;
-
       const unstarted = new L1Host({ stateDir: dir, verifyDirectory: false });
       expect(() => unstarted.getHostApi()).toThrow();
       expect(() => unstarted.getStatus()).toThrow();
-      await unstarted.waitForGatewayInit();
 
       const fileStateHost = new L1Host({
         stateDir: path.join(dir, "not-a-dir-2"),
@@ -336,7 +250,10 @@ describe("Host branch coverage polish", { tags: ["unit"] }, () => {
             { topics: "*", sessions: "*" },
             new AbortController().signal,
           ),
-        ).rejects.toMatchObject({ code: "BAD_GATEWAY", statusCode: 502 });
+        ).rejects.toMatchObject({
+          code: "UPSTREAM_PROTOCOL_ERROR",
+          statusCode: 502,
+        });
       } finally {
         await new Promise<void>((r) => {
           resetSrv.closeAllConnections();

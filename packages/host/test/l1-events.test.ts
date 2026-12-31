@@ -280,12 +280,6 @@ describe(
           },
           trustUnavailable: false,
           shutdownFence: false,
-          gateway: {
-            enabled: false,
-            state: "disabled",
-            reason: null,
-            listening: false,
-          },
         }),
         requestShutdown: vi.fn(),
         isStopping: () => false,
@@ -368,25 +362,25 @@ describe(
           statusCode: 400,
         });
 
-        // 5. Wrong upstream media type -> 502 BAD_GATEWAY
+        // 5. Wrong upstream media type -> 502 UPSTREAM_PROTOCOL_ERROR
         await expect(
           client.openEvents({
             topics: ["content.headChanged"],
             sessions: ["22222222-2222-4222-8222-000000000002"],
           }),
         ).rejects.toMatchObject({
-          code: "BAD_GATEWAY",
+          code: "UPSTREAM_PROTOCOL_ERROR",
           statusCode: 502,
         });
 
-        // 6. Handshake timeout -> 504 GATEWAY_TIMEOUT
+        // 6. Handshake timeout -> 504 UPSTREAM_TIMEOUT
         await expect(
           client.openEvents({
             topics: ["content.headChanged"],
             sessions: ["22222222-2222-4222-8222-000000000003"],
           }),
         ).rejects.toMatchObject({
-          code: "GATEWAY_TIMEOUT",
+          code: "UPSTREAM_TIMEOUT",
           statusCode: 504,
         });
 
@@ -504,7 +498,10 @@ describe(
             { topics: "*", sessions: "*" },
             new AbortController().signal,
           ),
-        ).rejects.toMatchObject({ code: "BAD_GATEWAY", statusCode: 502 });
+        ).rejects.toMatchObject({
+          code: "UPSTREAM_PROTOCOL_ERROR",
+          statusCode: 502,
+        });
         await expect(
           openKernelCarWithRange(
             badEp,
@@ -512,7 +509,10 @@ describe(
             "bytes=0-1",
             new AbortController().signal,
           ),
-        ).rejects.toMatchObject({ code: "BAD_GATEWAY", statusCode: 502 });
+        ).rejects.toMatchObject({
+          code: "UPSTREAM_PROTOCOL_ERROR",
+          statusCode: 502,
+        });
 
         // Oversized and malformed error bodies on SSE
         await expect(
@@ -521,14 +521,20 @@ describe(
             { topics: "*", sessions: "22222222-2222-4222-8222-000000000004" },
             new AbortController().signal,
           ),
-        ).rejects.toMatchObject({ code: "BAD_GATEWAY", statusCode: 502 });
+        ).rejects.toMatchObject({
+          code: "UPSTREAM_PROTOCOL_ERROR",
+          statusCode: 502,
+        });
         await expect(
           openKernelEventStream(
             ep,
             { topics: "*", sessions: "22222222-2222-4222-8222-000000000005" },
             new AbortController().signal,
           ),
-        ).rejects.toMatchObject({ code: "BAD_GATEWAY", statusCode: 502 });
+        ).rejects.toMatchObject({
+          code: "UPSTREAM_PROTOCOL_ERROR",
+          statusCode: 502,
+        });
 
         // Abort during SSE handshake
         const midAbort = new AbortController();
@@ -575,7 +581,10 @@ describe(
             "bytes=bad-headers",
             new AbortController().signal,
           ),
-        ).rejects.toMatchObject({ code: "BAD_GATEWAY", statusCode: 502 });
+        ).rejects.toMatchObject({
+          code: "UPSTREAM_PROTOCOL_ERROR",
+          statusCode: 502,
+        });
         await expect(
           openKernelCarWithRange(
             ep,
@@ -583,7 +592,10 @@ describe(
             "bytes=bad-json",
             new AbortController().signal,
           ),
-        ).rejects.toMatchObject({ code: "BAD_GATEWAY", statusCode: 502 });
+        ).rejects.toMatchObject({
+          code: "UPSTREAM_PROTOCOL_ERROR",
+          statusCode: 502,
+        });
       } finally {
         await new Promise<void>((resolve) => {
           srv.close(() => {

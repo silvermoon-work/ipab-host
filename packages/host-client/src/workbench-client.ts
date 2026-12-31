@@ -1,8 +1,7 @@
 import { statSync } from "node:fs";
 import type { Readable } from "node:stream";
 import type { L1HostStatusResponse, OpenBytes } from "./host-api.js";
-import { HostError, RemoteError, syntax } from "./host-error.js";
-import { isHostFailureError } from "./host-failure.js";
+import { HostError, syntax } from "./host-error.js";
 import type {
   ActivityView,
   ActivityWaitInput,
@@ -24,7 +23,7 @@ import type {
   HandoffNoteHistoryEntry,
   HandoffNoteSetResult,
   Head,
-  HostTrustApplyInput,
+  TrustApplyRequest,
   Inspection,
   LogWindow,
   OpenActivityInput,
@@ -46,22 +45,12 @@ import {
   type L1IpcCallOptions,
   type OpenEventsClientOptions,
 } from "./l1-ipc-client.js";
-import { isL1TransportUnavailableError, L1IpcError } from "./l1-ipc-wire.js";
+import { isL1TransportUnavailableError } from "./l1-ipc-wire.js";
 
-export type WorkbenchTarget =
-  | { readonly kind: "local"; readonly stateDir: string }
-  | { readonly kind: "remote"; readonly name: string };
-
-const REMOTE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-
-export function validateRemoteName(raw: string): string {
-  if (!REMOTE_NAME_RE.test(raw)) {
-    syntax(
-      `Invalid --remote name "${raw}"; expected 1-64 characters matching [A-Za-z0-9][A-Za-z0-9._-]* (no URLs or credentials).`,
-    );
-  }
-  return raw;
-}
+export type WorkbenchTarget = {
+  readonly kind: "local";
+  readonly stateDir: string;
+};
 
 /**
  * Narrow semantic workbench client exposed to CLI commands and MCP tools.
@@ -218,7 +207,7 @@ export interface WorkbenchClient {
     opts?: L1IpcCallOptions,
   ): Promise<Authority>;
   trustApply(
-    input: HostTrustApplyInput,
+    input: TrustApplyRequest,
     opts?: L1IpcCallOptions,
   ): Promise<TrustApplyResponse>;
 
@@ -336,88 +325,35 @@ export function createL1WorkbenchClient(ipc: L1IpcClient): WorkbenchClient & {
   };
 }
 
-export interface RemoteWorkbenchDescriptor {
-  readonly name: string;
-  readonly origin?: string;
-  readonly deviceId?: string;
-  readonly identityRef?: string;
-}
-
-export interface RemoteWorkbenchResolver {
-  resolve(
-    name: string,
-  ):
-    | RemoteWorkbenchDescriptor
-    | null
-    | Promise<RemoteWorkbenchDescriptor | null>;
-}
-
-export interface RemoteWorkbenchConnector {
-  connect<T>(
-    descriptor: RemoteWorkbenchDescriptor,
-    fn: (client: WorkbenchClient) => Promise<T>,
-  ): Promise<T>;
-}
-
 export interface WorkbenchConnectionOptions {
   readonly env?: NodeJS.ProcessEnv;
   readonly endpointDeps?: DeriveL1EndpointDeps;
   readonly probeTimeoutMs?: number;
-  readonly remoteResolver?: RemoteWorkbenchResolver;
-  readonly remoteConnector?: RemoteWorkbenchConnector;
   readonly createLocalClient?: (target: {
     readonly stateDir: string;
   }) => WorkbenchClient;
 }
 
-const DEFAULT_REMOTE_RESOLVER: RemoteWorkbenchResolver = {
-  resolve: () => null,
-};
-
-/**
- * Open a single scoped `WorkbenchClient` for either a Local or Remote target.
- * - Remote targets never touch local stateDir, config, locks, or sockets.
- * - Local targets never start a host: they verify the state directory exists (read-only),
- *   probe `hostStatus` eagerly, and throw `HOST_NOT_RUNNING` when no running Host is reachable.
- */
+/** Probe a running local Host without starting it or creating its state directory. */
 export async function withWorkbench<T>(
   target: WorkbenchTarget,
   fn: (client: WorkbenchClient) => Promise<T>,
   options: WorkbenchConnectionOptions = {},
 ): Promise<T> {
-  if (target.kind === "remote") {
-    const resolver = options.remoteResolver ?? DEFAULT_REMOTE_RESOLVER;
-    const descriptor = await resolver.resolve(target.name);
-    if (!descriptor) {
-      throw new RemoteError(
-        `Unknown remote workbench "${target.name}". No remote workbench with this name is configured; omit --remote to target the local workbench.`,
-        "REMOTE_UNKNOWN",
-        { details: { targetKind: "remote", name: target.name } },
-      );
-    }
-    if (!options.remoteConnector) {
-      throw new RemoteError(
-        `Remote workbench "${descriptor.name}" is unavailable: no remote connector is configured.`,
-        "REMOTE_UNAVAILABLE",
-        { details: { targetKind: "remote", name: descriptor.name } },
-      );
-    }
-    try {
-      return await options.remoteConnector.connect(descriptor, fn);
-    } catch (err) {
-      if (
-        err instanceof HostError ||
-        err instanceof L1IpcError ||
-        isHostFailureError(err)
-      ) {
-        throw err;
-      }
-      throw new RemoteError(
-        `Remote workbench "${descriptor.name}" is unavailable: ${err instanceof Error ? err.message : String(err)}`,
-        "REMOTE_UNAVAILABLE",
-        { details: { targetKind: "remote", name: descriptor.name } },
-      );
-    }
+  if (!isLocalWorkbenchTarget(target)) {
+    syntax("Expected a local workbench target with a state directory.");
+  }
+
+  function isLocalWorkbenchTarget(value: unknown): value is WorkbenchTarget {
+    return (
+      typeof value === "object" &&
+      value !== null &&
+      "kind" in value &&
+      value.kind === "local" &&
+      "stateDir" in value &&
+      typeof value.stateDir === "string" &&
+      Boolean(value.stateDir.trim())
+    );
   }
 
   const probeTimeoutMs = options.probeTimeoutMs ?? 1_500;

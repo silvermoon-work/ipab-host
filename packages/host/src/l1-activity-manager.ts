@@ -80,7 +80,6 @@ export interface OpenActivityResult {
   readonly attachmentId: string | null;
   readonly disposition: OpenDisposition;
   readonly activity: ActivityRecord;
-  readonly webUrl?: string;
 }
 
 export interface ActivityView {
