@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { inspectPackage } from "../lib/package-smoke-probe.mjs";
 
 test("consumer probe rejects an outside resolution, wrong package, unpacked specifiers and missing types", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "ipab-host-pack-test-"));
+  const dir = await realpath(
+    await mkdtemp(join(tmpdir(), "ipab-host-pack-test-")),
+  );
   try {
     const root = join(dir, "consumer");
     const installed = join(root, "installed");
@@ -22,7 +24,10 @@ test("consumer probe rejects an outside resolution, wrong package, unpacked spec
     const verify = (parent = root, expectedName = name) =>
       inspectPackage(parent, expectedName, manifestPath, Object.keys(exports));
     await assert.rejects(verify(join(root, "other")), /outside the consumer/);
-    await assert.rejects(verify(root, "@ipab/host-client"), /Expected values/);
+    await assert.rejects(
+      verify(root, "@ipab/host-client"),
+      /Wrong package installed/,
+    );
     await writeFile(
       manifestPath,
       JSON.stringify({

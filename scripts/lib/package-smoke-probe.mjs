@@ -32,7 +32,7 @@ export async function inspectPackage(root, name, entry, exports) {
     `${name} resolved outside the consumer: ${manifestPath}`,
   );
   const manifest = JSON.parse(await readFile(manifestPath, "utf8"));
-  assert.equal(manifest.name, name);
+  assert.equal(manifest.name, name, `Wrong package installed for ${name}`);
   assert.equal(manifest.private, false);
   assert.deepEqual(Object.keys(manifest.exports).sort(), [...exports].sort());
   for (const field of [
