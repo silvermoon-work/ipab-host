@@ -173,9 +173,15 @@ const key = "a".repeat(32);
 const healthy = { state: "healthy" } as Status["watchdog"];
 const exampleRunId = "test-run";
 const originalPlatform = Object.getOwnPropertyDescriptor(process, "platform")!;
+const originalArch = Object.getOwnPropertyDescriptor(process, "arch")!;
 
 function platform(value: "linux" | "darwin" | "win32", uid = 501, euid = uid) {
   Object.defineProperty(process, "platform", { ...originalPlatform, value });
+  Object.defineProperty(
+    process,
+    "arch",
+    value === "win32" ? { ...originalArch, value: "x64" } : originalArch,
+  );
   Object.defineProperty(process, "getuid", {
     configurable: true,
     value: () => uid,
@@ -528,6 +534,7 @@ describe(
       vi.unstubAllGlobals();
       vi.unstubAllEnvs();
       Object.defineProperty(process, "platform", originalPlatform);
+      Object.defineProperty(process, "arch", originalArch);
       for (const [name, descriptor] of [
         ["getuid", uidDescriptor],
         ["geteuid", euidDescriptor],

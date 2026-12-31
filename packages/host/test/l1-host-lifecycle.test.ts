@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { HostError } from "@ipab/host-client";
 import {
+  canonicalizeStateDir,
   computeSidHash,
   computeStateHash,
   type KernelClient,
@@ -1625,7 +1626,7 @@ describe(
       // Seed SQLite state simulating an abrupt previous Host crash under the SAME L0 boot.
       const seedStore = new L1Store(path.join(stateDir, "l1-host.sqlite"));
       seedStore.bindWorkspace({
-        stateHash: computeStateHash(stateDir),
+        stateHash: computeStateHash(canonicalizeStateDir(stateDir)),
         deviceId: "dev-boot-transient",
         workbenchRunId: "wb-prev-1",
         kernelBoot: boot,
@@ -1894,7 +1895,7 @@ describe(
 
       const seedStore = new L1Store(path.join(stateDir, "l1-host.sqlite"));
       seedStore.bindWorkspace({
-        stateHash: computeStateHash(stateDir),
+        stateHash: computeStateHash(canonicalizeStateDir(stateDir)),
         deviceId: "dev-boot-persistent",
         workbenchRunId: "wb-prev-2",
         kernelBoot: boot,
