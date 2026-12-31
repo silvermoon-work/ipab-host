@@ -19,11 +19,13 @@ try {
   }
   $arguments = '"{0}" {1} {2} {3}' -f $probe, $serverPipe, $clientPipe, $sid
   $child = Start-Process -FilePath (Get-Command node).Source -ArgumentList $arguments -PassThru -NoNewWindow
+  # Retain the process handle so Windows PowerShell can read the exit code.
+  $null = $child.Handle
   if (!$child.WaitForExit(35000)) {
     Stop-Process -Id $child.Id
     throw 'Native different-user IPC fixture timed out.'
   }
-  if ($child.ExitCode -ne 0) { throw 'Native different-user IPC denial did not pass.' }
+  if ($child.ExitCode -ne 0) { throw "Native different-user IPC probe exit code: $($child.ExitCode)" }
 } finally {
   foreach ($task in $tasks) {
     if ((Get-ScheduledTask -TaskName $task).State -eq 'Running') {
