@@ -43,7 +43,24 @@ export type L1IpcRouteHandler = (
   body: Record<string, unknown>,
 ) => Promise<unknown>;
 
+function assertLocalEndpoint(endpoint: unknown): asserts endpoint is string {
+  if (
+    typeof endpoint !== "string" ||
+    endpoint.includes("\0") ||
+    (process.platform === "win32"
+      ? !/^\\\\\.\\pipe\\[^\\/]+$/i.test(endpoint)
+      : !path.isAbsolute(endpoint))
+  ) {
+    throw new L1IpcError(
+      "INVALID_ENDPOINT",
+      "Expected an absolute local IPC socket path or local named pipe.",
+      400,
+    );
+  }
+}
+
 export async function assertIdleL1Endpoint(endpoint: string): Promise<void> {
+  assertLocalEndpoint(endpoint);
   if (process.platform !== "win32") {
     const stat = await lstat(endpoint).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== "ENOENT") throw error;
@@ -54,7 +71,7 @@ export async function assertIdleL1Endpoint(endpoint: string): Promise<void> {
       throw new Error("Refusing to replace an unsafe local IPC endpoint.");
     }
   }
-  const socket = createConnection(endpoint);
+  const socket = createConnection({ path: endpoint });
   try {
     await new Promise<void>((resolve, reject) => {
       socket.setTimeout(1_000, () => {
@@ -150,6 +167,7 @@ export class L1IpcServer {
 
   async start(): Promise<void> {
     if (this.server) return;
+    assertLocalEndpoint(this.endpoint);
     this.stopping = false;
     this.shutdownAbort = new AbortController();
     // Both spaces use one lease port; private publication still uses localContent.
@@ -212,7 +230,7 @@ export class L1IpcServer {
       };
       server.once("error", onError);
       server.once("listening", onListening);
-      server.listen(this.endpoint);
+      server.listen({ path: this.endpoint });
     });
 
     this.server = server;

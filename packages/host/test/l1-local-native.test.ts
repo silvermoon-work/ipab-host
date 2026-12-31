@@ -106,13 +106,13 @@ function tcpListeners(pids: number[]): string[] {
   } else if (process.platform === "darwin") {
     const probe = spawnSync(
       "lsof",
-      ["-nP", "-a", "-p", pids.join(","), "-iTCP", "-sTCP:LISTEN"],
+      ["-nP", "-a", "-p", pids.join(","), "-iTCP", "-sTCP:LISTEN", "-Fn"],
       { encoding: "utf8" },
     );
     expect(probe.error).toBeUndefined();
     expect(probe.stderr).toBe("");
     expect([0, 1]).toContain(probe.status);
-    owned = probe.stdout.trim().split("\n").filter(Boolean);
+    owned = probe.stdout.split("\n").filter((line) => line.startsWith("n"));
     if (probe.status === 0) expect(owned.length).toBeGreaterThan(0);
   } else {
     const output = execFileSync("ss", ["-H", "-ltnp"], { encoding: "utf8" });
@@ -406,8 +406,8 @@ createServer().listen(0, "127.0.0.1", () => console.log("ready"));
           expect(attempts).toEqual([]);
         } else {
           expect(attempts).toEqual([
-            status.endpoint,
-            restarted.status.endpoint,
+            { path: status.endpoint },
+            { path: restarted.status.endpoint },
           ]);
         }
       } finally {
@@ -422,7 +422,8 @@ createServer().listen(0, "127.0.0.1", () => console.log("ready"));
     "starts without a root but cannot install a signed roster",
     { timeout: 45_000 },
     async () => {
-      const stateDir = await mkdtemp(path.join(tmpdir(), "ipab-local-unset-"));
+      const fixture = await mkdtemp(path.join(tmpdir(), "ipab-local-unset-"));
+      const stateDir = path.join(fixture, "state");
       const host = new L1Host({ stateDir, initTrust: true });
       try {
         const { ipc, status } = await startLocalHost(host);
@@ -440,7 +441,7 @@ createServer().listen(0, "127.0.0.1", () => console.log("ready"));
         });
       } finally {
         await host.stop();
-        await rm(stateDir, { recursive: true, force: true });
+        await rm(fixture, { recursive: true, force: true });
       }
     },
   );

@@ -22,6 +22,27 @@ function makeTempPipeEndpoint(prefix: string): string {
 }
 
 describe("Host branch coverage polish", { tags: ["unit"] }, () => {
+  it("rejects port-like and nonlocal endpoint strings", async () => {
+    for (const endpoint of [
+      "0",
+      "127.0.0.1:1234",
+      "\\\\other-host\\pipe\\ipab",
+    ]) {
+      const server = new L1IpcServer({
+        endpoint,
+        verifyDirectory: false,
+        handler: () => Promise.resolve({}),
+      });
+      try {
+        await expect(server.start()).rejects.toMatchObject({
+          code: "INVALID_ENDPOINT",
+        });
+      } finally {
+        await server.stop();
+      }
+    }
+  });
+
   it("dispatches bounded requests over the local endpoint and can be restarted after closing", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "ipab-ipc-handler-"));
     const endpoint =

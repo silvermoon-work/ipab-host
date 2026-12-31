@@ -1591,7 +1591,7 @@ describe(
           });
           await expect(
             client.trustInstall({ roster: "invalid" }),
-          ).rejects.toMatchObject({ httpStatus: 400 });
+          ).rejects.toMatchObject({ code: "INVALID_INPUT", statusCode: 400 });
           await expect(
             client.trustApply({ decision: "invalid" }),
           ).rejects.toMatchObject({ httpStatus: 400 });
